@@ -11,6 +11,8 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     List<Payment> findByUserId(UUID userId);
 
+    java.util.Optional<Payment> findByUserIdAndIdempotencyKey(UUID userId, String idempotencyKey);
+
     List<Payment> findByStatus(PaymentStatus status);
 
     List<Payment> findByUserIdAndStatus(UUID userId, PaymentStatus status);

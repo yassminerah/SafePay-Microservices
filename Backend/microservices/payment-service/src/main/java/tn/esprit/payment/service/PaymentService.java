@@ -27,13 +27,6 @@ public class PaymentService {
         this.historyRepository = historyRepository;
     }
 
-    public Payment create(PaymentRequest request) {
-        Payment payment = new Payment();
-        apply(payment, request);
-        addHistory(payment, "CREATED");
-        return repository.save(payment);
-    }
-
     @Transactional(readOnly = true)
     public Payment get(UUID id) {
         return repository.findById(id).orElseThrow(() -> new PaymentNotFoundException(id));

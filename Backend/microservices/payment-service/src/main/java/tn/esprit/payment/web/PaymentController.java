@@ -14,6 +14,7 @@ import tn.esprit.payment.domain.PaymentStatus;
 import tn.esprit.payment.dto.PaymentRequest;
 import tn.esprit.payment.dto.PaymentResponse;
 import tn.esprit.payment.dto.PaymentStatusHistoryResponse;
+import tn.esprit.payment.service.PaymentOrchestrator;
 import tn.esprit.payment.service.PaymentService;
 
 import java.net.URI;
@@ -35,8 +36,11 @@ public class PaymentController {
     @Value("${server.port}")
     private String port;
 
-    public PaymentController(PaymentService service) {
+    private final PaymentOrchestrator orchestrator;
+
+    public PaymentController(PaymentService service, PaymentOrchestrator orchestrator) {
         this.service = service;
+        this.orchestrator = orchestrator;
     }
 
     @Operation(summary = "Test de routage : indique le port de l'instance qui repond")
@@ -46,7 +50,7 @@ public class PaymentController {
         return "Hello Im payment service! (instance port " + port + ")";
     }
 
-    @Operation(summary = "Creer un paiement ou un transfert (statut initial PENDING, historique CREATED)")
+    @Operation(summary = "Creer un paiement ou un transfert (controles User, Card, Wallet et Fraud)")
     @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(
             mediaType = "application/json",
             examples = {
@@ -71,12 +75,24 @@ public class PaymentController {
                             }
                             """)
             }))
-    @ApiResponse(responseCode = "201", description = "Paiement cree")
+    @ApiResponse(responseCode = "201", description = "Paiement traite")
+    @ApiResponse(responseCode = "202", description = "En attente (revue fraude ou Wallet injoignable)")
     @ApiResponse(responseCode = "400", description = "Donnees invalides (montant <= 0, devise non ISO, champ obligatoire absent)")
     @PostMapping
     public ResponseEntity<PaymentResponse> create(@Valid @RequestBody PaymentRequest request) {
-        PaymentResponse created = PaymentResponse.from(service.create(request));
-        return ResponseEntity.created(URI.create("/api/payments/" + created.id())).body(created);
+        PaymentResponse created = PaymentResponse.from(orchestrator.create(request));
+        URI location = URI.create("/api/payments/" + created.id());
+        if (created.status() == PaymentStatus.PENDING || created.status() == PaymentStatus.PENDING_REVIEW) {
+            return ResponseEntity.accepted().location(location).body(created);
+        }
+        return ResponseEntity.created(location).body(created);
+    }
+
+    @Operation(summary = "Rejouer le transfert d'un paiement approuve reste PENDING")
+    @PostMapping("/{id}/retry")
+    public PaymentResponse retry(@PathVariable UUID id) {
+        service.get(id);
+        return PaymentResponse.from(orchestrator.execute(id));
     }
 
     @Operation(summary = "Lister les paiements (filtres optionnels : userId, status)")
