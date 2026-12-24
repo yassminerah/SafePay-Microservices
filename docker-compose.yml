@@ -1,0 +1,274 @@
+services:
+  # ==================== INFRASTRUCTURE ====================
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: safepay-rabbitmq
+    restart: unless-stopped
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-wallet}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-wallet-dev}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - safepay-net
+
+  mysqldb:
+    image: mysql:8.4
+    container_name: safepay-mysql
+    restart: unless-stopped
+    ports:
+      - "3307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-db_card}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - safepay-net
+
+  postgresdb:
+    image: postgres:16-alpine
+    container_name: safepay-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
+      POSTGRES_DB: ${POSTGRES_DB:-fraud_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - safepay-net
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.3.1
+    container_name: safepay-keycloak
+    restart: unless-stopped
+    command: start-dev --http-port=8099 --import-realm
+    ports:
+      - "8099:8099"
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_HOSTNAME_STRICT: "false"
+    volumes:
+      - ./Backend/microservices/user-service/keycloak/SafePay-realm.json:/opt/keycloak/data/import/SafePay-realm.json:ro
+      - keycloak_data:/opt/keycloak/data
+    networks:
+      - safepay-net
+
+  # ==================== DISCOVERY & CONFIG ====================
+  eureka-server:
+    build: ./Backend/discovery
+    image: ${DOCKER_USER:-yassminerah}/safepay-eureka:${IMAGE_TAG:-1.0}
+    container_name: safepay-eureka
+    restart: unless-stopped
+    ports:
+      - "8761:8761"
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    networks:
+      - safepay-net
+
+  config-server:
+    build: ./Backend/config-server
+    image: ${DOCKER_USER:-yassminerah}/safepay-config-server:${IMAGE_TAG:-1.0}
+    container_name: safepay-config-server
+    restart: on-failure
+    ports:
+      - "8888:8888"
+    depends_on:
+      - eureka-server
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    networks:
+      - safepay-net
+
+  # ==================== MICROSERVICES ====================
+  user-service:
+    build: ./Backend/microservices/user-service
+    image: ${DOCKER_USER:-yassminerah}/safepay-user-service:${IMAGE_TAG:-1.0}
+    container_name: safepay-user-service
+    restart: on-failure
+    ports:
+      - "8086:8086"
+    depends_on:
+      - eureka-server
+      - config-server
+      - rabbitmq
+      - keycloak
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-wallet}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-wallet-dev}
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://localhost:8099/realms/SafePay
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8099/realms/SafePay/protocol/openid-connect/certs
+    networks:
+      - safepay-net
+
+  wallet-service:
+    build: ./Backend/microservices/wallet
+    image: ${DOCKER_USER:-yassminerah}/safepay-wallet-service:${IMAGE_TAG:-1.0}
+    container_name: safepay-wallet-service
+    restart: on-failure
+    ports:
+      - "8088:8088"
+    depends_on:
+      - eureka-server
+      - config-server
+      - rabbitmq
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-wallet}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-wallet-dev}
+    volumes:
+      - wallet_data:/app/data
+    networks:
+      - safepay-net
+
+  payment-service:
+    build: ./Backend/microservices/payment-service
+    image: ${DOCKER_USER:-yassminerah}/safepay-payment-service:${IMAGE_TAG:-1.0}
+    container_name: safepay-payment-service
+    restart: on-failure
+    ports:
+      - "8087:8087"
+    depends_on:
+      - eureka-server
+      - config-server
+      - rabbitmq
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-wallet}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-wallet-dev}
+    networks:
+      - safepay-net
+
+  card:
+    build: ./Backend/microservices/card
+    image: ${DOCKER_USER:-yassminerah}/safepay-card-service:${IMAGE_TAG:-1.0}
+    container_name: safepay-card-service
+    restart: on-failure
+    ports:
+      - "8084:8084"
+    depends_on:
+      mysqldb:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+      config-server:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8888
+      EUREKA_SERVER_URL: http://eureka-server:8761/eureka/
+      DB_CARD_URL: jdbc:mysql://mysqldb:3306/db_card?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true
+      DB_CARD_USER: root
+      DB_CARD_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-wallet}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-wallet-dev}
+      RABBITMQ_LISTENER_AUTO_START: "true"
+    networks:
+      - safepay-net
+
+  fraud-service:
+    build: ./Backend/microservices/fraud-service
+    image: ${DOCKER_USER:-yassminerah}/safepay-fraud-service:${IMAGE_TAG:-1.0}
+    container_name: safepay-fraud-service
+    restart: on-failure
+    ports:
+      - "8085:8085"
+    depends_on:
+      postgresdb:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+    environment:
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka
+      SPRING_DATASOURCE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-admin}@postgresdb:5432/${POSTGRES_DB:-fraud_db}
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER:-wallet}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-wallet-dev}
+      USER_SERVICE_URL: http://user-service:8086
+    networks:
+      - safepay-net
+
+  # ==================== GATEWAY & FRONTEND ====================
+  api-gateway:
+    build: ./Backend/gateway
+    image: ${DOCKER_USER:-yassminerah}/safepay-gateway:${IMAGE_TAG:-1.0}
+    container_name: safepay-gateway
+    restart: on-failure
+    ports:
+      - "8090:8090"
+    depends_on:
+      - eureka-server
+      - config-server
+      - user-service
+      - wallet-service
+      - payment-service
+      - card
+      - fraud-service
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_CONFIG_IMPORT: optional:configserver:http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    networks:
+      - safepay-net
+
+  frontend:
+    build: ./Frontend
+    image: ${DOCKER_USER:-yassminerah}/safepay-frontend:${IMAGE_TAG:-1.0}
+    container_name: safepay-frontend
+    restart: on-failure
+    ports:
+      - "4200:80"
+    depends_on:
+      - api-gateway
+    networks:
+      - safepay-net
+
+volumes:
+  rabbitmq_data:
+  mysql_data:
+  postgres_data:
+  keycloak_data:
+  wallet_data:
+
+networks:
+  safepay-net:
+    driver: bridge
