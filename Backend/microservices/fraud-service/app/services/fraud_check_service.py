@@ -6,7 +6,9 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.clients import is_user_eligible
 from app.config import settings
+from app.messaging import add_event
 from app.exceptions import ConflictException, ResourceNotFoundException
 from app.models.entities import FraudAlert, FraudCheck
 from app.models.enums import AlertStatus, FraudVerdict
@@ -26,6 +28,7 @@ class FraudCheckService:
     WEIGHT_AMOUNT_VERY_HIGH = 80
     WEIGHT_HIGH_FREQUENCY = 30
     WEIGHT_FOREIGN_COUNTRY = 20
+    WEIGHT_ACCOUNT_NOT_ELIGIBLE = 80
 
     def __init__(
         self,
@@ -83,6 +86,11 @@ class FraudCheckService:
             rules.append("FOREIGN_COUNTRY")
             score += self.WEIGHT_FOREIGN_COUNTRY
 
+        # Regle 4 : compte non eligible selon User Service (appel synchrone optionnel)
+        if is_user_eligible(req.userId) is False:
+            rules.append("ACCOUNT_NOT_ELIGIBLE")
+            score += self.WEIGHT_ACCOUNT_NOT_ELIGIBLE
+
         score = min(score, 100)
         if score >= self.rejected_score:
             verdict = FraudVerdict.REJECTED
@@ -110,6 +118,10 @@ class FraudCheckService:
                 status=AlertStatus.OPEN,
             )
             alert_id = self.alerts.save(alert).id
+            add_event(self.db, "fraud.alert.created", {
+                "alertId": alert_id, "paymentId": saved.payment_id,
+                "userId": saved.user_id, "riskScore": saved.risk_score,
+            })
 
         self.db.commit()
         return self._to_response(saved, alert_id)

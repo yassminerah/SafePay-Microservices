@@ -8,6 +8,7 @@ from app.config import settings
 from app.database import Base, engine
 from app.eureka import start_eureka, stop_eureka
 from app.exceptions import register_exception_handlers
+from app.messaging import start_messaging
 from app.routers import actuator_router, admin_fraud_router, internal_fraud_router
 
 logging.basicConfig(level=logging.INFO)
@@ -23,9 +24,12 @@ async def lifespan(app: FastAPI):
         logger.warning("Database initialization skipped or failed at startup: %s", exc)
 
     await start_eureka()
+    stop, thread = start_messaging()
     try:
         yield
     finally:
+        stop.set()
+        thread.join(timeout=5)
         await stop_eureka()
 
 

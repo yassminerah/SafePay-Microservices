@@ -4,8 +4,9 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.messaging import add_event
 from app.exceptions import ConflictException, ResourceNotFoundException
-from app.models.entities import FraudAlert
+from app.models.entities import FraudAlert, FraudCheck
 from app.models.enums import AlertStatus
 from app.repositories.fraud_alert_repository import FraudAlertRepository
 from app.schemas.fraud import AlertDecisionRequest, FraudAlertResponse
@@ -43,6 +44,10 @@ class FraudAlertService:
         alert.reviewed_at = datetime.now(timezone.utc)
         alert.status = AlertStatus.RESOLVED
         saved = self.repository.save(alert)
+        check = self.db.get(FraudCheck, saved.fraud_check_id)
+        add_event(self.db, "fraud.review.completed", {
+            "paymentId": check.payment_id, "decision": saved.decision.value,
+        })
         self.db.commit()
         return FraudAlertResponse.from_entity(saved)
 
