@@ -1,0 +1,23 @@
+
+# IntelliJ et Maven
+**/.idea/
+**/target/
+**/*.iml
+
+# Python
+**/__pycache__/
+**/.pytest_cache/
+**/.venv/
+
+# Bases de donnees locales
+Backend/data/
+Backend/microservices/wallet/data/
+**/*.mv.db
+**/*.trace.db
+
+# Secrets et fichiers temporaires
+**/.env
+**/.env.*
+**/*.log
+Documentation/diagrams/*.exe
+**/.~lock.*

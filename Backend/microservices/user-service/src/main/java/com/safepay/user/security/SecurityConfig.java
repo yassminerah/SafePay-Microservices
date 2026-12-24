@@ -50,7 +50,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/admin/users/**").hasRole("ADMIN")
                 .requestMatchers("/internal/**").hasRole("SERVICE")
                 .requestMatchers(HttpMethod.POST, "/api/users").authenticated()
-                .requestMatchers("/api/users/me").hasRole("CLIENT")
+                .requestMatchers("/api/users/me").hasAnyRole("CLIENT", "ADMIN", "FRAUD_ANALYST")
                 .anyRequest().authenticated())
             .oauth2ResourceServer(o -> o.jwt(j -> j.jwtAuthenticationConverter(jwtConverter())));
         return http.build();
