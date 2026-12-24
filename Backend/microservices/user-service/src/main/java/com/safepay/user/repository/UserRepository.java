@@ -1,5 +1,6 @@
 package com.safepay.user.repository;
 
+import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -13,4 +14,8 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     boolean existsByEmailIgnoreCaseAndIdNot(String email, UUID id);
 
     boolean existsByKeycloakId(String keycloakId);
+
+    Optional<User> findByKeycloakId(String keycloakId);
+
+    Optional<User> findByEmailIgnoreCase(String email);
 }

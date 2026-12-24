@@ -17,16 +17,18 @@ import com.safepay.user.service.UserService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 
 /**
  * API administrateur (routee par la Gateway : /api/admin/users/**).
- * Le controle du role ADMIN (403) sera ajoute avec Keycloak/JWT.
+ * Reserve au role ADMIN (401 sans jeton, 403 sinon) - voir SecurityConfig.
  */
 @RestController
 @RequestMapping("/api/admin/users")
 @Tag(name = "Administration des utilisateurs", description = "Gestion des comptes et du KYC (role ADMIN)")
+@SecurityRequirement(name = "bearer-jwt")
 public class AdminUserController {
 
     private final UserService service;
@@ -44,6 +46,7 @@ public class AdminUserController {
     @Operation(summary = "Suspendre, reactiver ou cloturer un compte")
     @ApiResponse(responseCode = "200", description = "Statut modifie")
     @ApiResponse(responseCode = "400", description = "Statut invalide")
+    @ApiResponse(responseCode = "403", description = "Role ADMIN requis")
     @ApiResponse(responseCode = "404", description = "Utilisateur introuvable")
     @ApiResponse(responseCode = "409", description = "Compte CLOSED ou statut deja en place")
     @PatchMapping("/{id}/status")

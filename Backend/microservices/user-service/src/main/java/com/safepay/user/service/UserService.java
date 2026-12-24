@@ -18,6 +18,7 @@ import com.safepay.user.entity.Role;
 import com.safepay.user.entity.User;
 import com.safepay.user.exception.ConflictException;
 import com.safepay.user.exception.ResourceNotFoundException;
+import com.safepay.user.messaging.UserEvents;
 import com.safepay.user.repository.UserRepository;
 
 @Service
@@ -25,29 +26,62 @@ import com.safepay.user.repository.UserRepository;
 public class UserService {
 
     private final UserRepository repository;
+    private final UserEvents events;
 
-    public UserService(UserRepository repository) {
+    public UserService(UserRepository repository, UserEvents events) {
         this.repository = repository;
+        this.events = events;
     }
 
-    public UserResponse create(CreateUserRequest req) {
+    /**
+     * Cree le profil metier de l'utilisateur authentifie (keycloakId = sub du JWT).
+     * Le role est toujours CLIENT : un ADMIN / FRAUD_ANALYST est attribue dans Keycloak, jamais par ce endpoint.
+     */
+    public UserResponse register(CreateUserRequest req, String keycloakId) {
         String email = normalize(req.email());
         if (repository.existsByEmailIgnoreCase(email)) {
             throw new ConflictException("Un compte existe deja avec l'email " + email);
         }
-        if (req.keycloakId() != null && repository.existsByKeycloakId(req.keycloakId())) {
-            throw new ConflictException("keycloakId deja utilise");
+        if (repository.existsByKeycloakId(keycloakId)) {
+            throw new ConflictException("Un profil existe deja pour cet utilisateur Keycloak");
         }
         User u = new User();
         u.setFirstName(req.firstName().trim());
         u.setLastName(req.lastName().trim());
         u.setEmail(email);
         u.setPhoneNumber(req.phoneNumber());
-        u.setKeycloakId(req.keycloakId());
-        u.setRole(req.role() != null ? req.role() : Role.CLIENT);
+        u.setKeycloakId(keycloakId);
+        u.setRole(Role.CLIENT);
         u.setKycStatus(KycStatus.PENDING);
         u.setAccountStatus(AccountStatus.ACTIVE);
         return UserResponse.from(repository.save(u));
+    }
+
+    /**
+     * Retrouve l'utilisateur courant a partir du JWT : d'abord par keycloakId (= sub), sinon par email
+     * (premier appel : le profil existant est alors lie au compte Keycloak).
+     */
+    public User resolveCurrent(String keycloakId, String email) {
+        if (keycloakId != null) {
+            var byKc = repository.findByKeycloakId(keycloakId);
+            if (byKc.isPresent()) {
+                return byKc.get();
+            }
+        }
+        if (email != null) {
+            var byEmail = repository.findByEmailIgnoreCase(email.trim());
+            if (byEmail.isPresent()) {
+                User u = byEmail.get();
+                if (u.getKeycloakId() == null && keycloakId != null) {
+                    u.setKeycloakId(keycloakId);
+                    repository.save(u);
+                }
+                if (keycloakId == null || keycloakId.equals(u.getKeycloakId())) {
+                    return u;
+                }
+            }
+        }
+        throw new ResourceNotFoundException("Aucun profil utilisateur associe a ce compte Keycloak");
     }
 
     @Transactional(readOnly = true)
@@ -90,8 +124,16 @@ public class UserService {
         if (u.getAccountStatus() == req.status()) {
             throw new ConflictException("Le compte est deja " + req.status());
         }
+        AccountStatus previous = u.getAccountStatus();
         u.setAccountStatus(req.status());
-        return UserResponse.from(repository.save(u));
+        User saved = repository.save(u);
+        // Evenements asynchrones (outbox, meme transaction que le changement de statut)
+        if (req.status() == AccountStatus.SUSPENDED) {
+            events.userSuspended(saved.getId());
+        } else if (req.status() == AccountStatus.ACTIVE && previous == AccountStatus.SUSPENDED) {
+            events.userReactivated(saved.getId());
+        }
+        return UserResponse.from(saved);
     }
 
     public UserResponse changeKyc(UUID id, UpdateKycRequest req) {
