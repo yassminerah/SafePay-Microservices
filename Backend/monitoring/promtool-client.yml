@@ -1,0 +1,3 @@
+basic_auth:
+  username: monitor
+  password_file: /etc/prometheus/secrets/prometheus-password

@@ -1,27 +1,33 @@
 from typing import List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.exceptions import UnauthorizedException
+from app.auth import require_fraud_analyst
 from app.models.enums import AlertStatus
 from app.schemas.fraud import (
     AlertDecisionRequest,
     FraudAlertResponse,
     FraudCheckResponse,
+    FraudDecisionHistoryResponse,
 )
 from app.services.fraud_alert_service import FraudAlertService
 from app.services.fraud_check_service import FraudCheckService
 
 # API de l'analyste fraude (routee par la Gateway : /api/admin/fraud/**).
-# TEMPORAIRE : avant Keycloak, l'analyste est identifie par l'en-tete X-User-Id (absent -> 401).
-# Le controle du role FRAUD_ANALYST (403) viendra avec les JWT.
 router = APIRouter(
     prefix="/api/admin/fraud",
     tags=["Fraude - analyste"],
+    dependencies=[Depends(require_fraud_analyst)],
 )
+
+
+@router.get("/alerts/{id}/history", response_model=List[FraudDecisionHistoryResponse],
+            summary="Consulter les decisions historisees de l'alerte")
+def history(id: UUID, db: Session = Depends(get_db)) -> List[FraudDecisionHistoryResponse]:
+    return FraudAlertService(db).history(id)
 
 
 @router.get(
@@ -79,7 +85,8 @@ def get_alert(
     responses={
         200: {"description": "Decision enregistree, alerte RESOLVED"},
         400: {"description": "Decision invalide"},
-        401: {"description": "En-tete X-User-Id absent"},
+        401: {"description": "JWT absent ou invalide"},
+        403: {"description": "Role FRAUD_ANALYST requis"},
         404: {"description": "Alerte introuvable"},
         409: {"description": "Alerte deja RESOLVED"},
     },
@@ -87,15 +94,7 @@ def get_alert(
 def decide(
     id: UUID,
     request: AlertDecisionRequest,
-    reviewer_id: Optional[UUID] = Header(
-        default=None,
-        alias="X-User-Id",
-        description="Id de l'analyste (temporaire, avant Keycloak)",
-    ),
+    reviewer_id: UUID = Depends(require_fraud_analyst),
     db: Session = Depends(get_db),
 ) -> FraudAlertResponse:
-    if reviewer_id is None:
-        raise UnauthorizedException(
-            "Authentification requise : en-tete X-User-Id absent"
-        )
     return FraudAlertService(db).decide(id, request, reviewer_id)

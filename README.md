@@ -4,7 +4,7 @@
 
 SafePay est un projet de plateforme de paiement numérique sécurisée. Il permet de gérer des comptes utilisateurs, des portefeuilles électroniques, des paiements, des transferts d'argent et des cartes virtuelles, tout en intégrant un mécanisme de détection des transactions suspectes.
 
-> **État du projet — novembre 2026 :** les cinq domaines métier ont fait l'objet d'un développement et de tests fonctionnels. La découverte de services avec Eureka, le routage par API Gateway, la répartition de charge (*Load Balancing*) et la résilience par Circuit Breaker ont également été travaillés pour la validation. Certaines intégrations transverses (sécurité complète, messagerie, déploiement de bout en bout) restent à consolider. L'architecture cible décrite ci-dessous ne signifie pas que chaque échange est déjà opérationnel.
+> **Stabilisation — décembre 2026 :** les phases 1 et 2 portent sur les sauvegardes, Docker Compose, MySQL et Keycloak. Le [bilan de validation](Documentation/validation_phases_1_2.md) précise les essais réellement exécutés, les limites et les opérations encore à valider. Les évolutions du CRUD, de Swagger et du monitoring attendent les phases suivantes.
 
 ## 1. Problématique et objectifs
 
@@ -31,11 +31,11 @@ SafePay repose sur **cinq microservices**, chacun responsable de sa logique mét
 
 | Microservice | Responsabilité principale | Base de données | Port de référence |
 |---|---|---|---|
-| **MS1 — User Service** | Profils, rôles, statut KYC et état des comptes | H2 (`DB_USER`) | `8081` |
-| **MS2 — Wallet Service** | Portefeuilles, soldes, crédits/débits et mouvements | H2 (`DB_WALLET`) | `8082` |
-| **MS3 — Payment Service** | Paiements, transferts et suivi des statuts | H2 (`DB_PAYMENT`) | `8083` |
+| **MS1 — User Service** | Profils, rôles, statut KYC et état des comptes | MySQL persistant (`db_user`) | `8086` |
+| **MS2 — Wallet Service** | Portefeuilles, soldes, crédits/débits et mouvements | H2 fichier, volume Docker | `8088` |
+| **MS3 — Payment Service** | Paiements, transferts et suivi des statuts | H2 fichier dans Docker, mémoire par défaut hors Docker | `8087` |
 | **MS4 — Card Service** | Cartes virtuelles, plafonds, blocage et déblocage | MySQL (`DB_CARD`) | `8084` |
-| **MS5 — Fraud Detection** | Scoring antifraude, vérifications et alertes | PostgreSQL prévu dans l'architecture cible ; stockage local de test selon l'implémentation | `8085` |
+| **MS5 — Fraud Detection** | Scoring antifraude, vérifications et alertes | PostgreSQL dans la stack Docker | `8085` |
 
 ### Composants transverses
 
@@ -45,8 +45,8 @@ SafePay repose sur **cinq microservices**, chacun responsable de sa logique mét
 - **Resilience4j / Circuit Breaker :** limitation des appels répétés à un service indisponible et réponse de secours (*fallback*).
 - **REST / OpenFeign :** communications synchrones interservices, selon les besoins métier.
 - **RabbitMQ :** échanges asynchrones d'événements (développés ou prévus selon le service).
-- **Spring Cloud Config Server :** centralisation des configurations envisagée.
-- **Keycloak / OAuth2 / OIDC / JWT :** authentification et contrôle des accès prévus pour la sécurisation complète.
+- **Spring Cloud Config Server :** configuration centralisée à partir des fichiers embarqués ; un dépôt Git peut être activé séparément.
+- **Keycloak / OAuth2 / OIDC / JWT :** connexion OIDC du frontend ; validation JWT par la Gateway, User, Wallet, Payment, Card et Fraud ; contrôles de rôle et de propriété des ressources ; jetons de service pour les appels internes protégés.
 - **Docker / Docker Compose :** préparation du déploiement coordonné.
 - **OpenAPI / Swagger :** documentation et tests des API REST.
 
@@ -76,7 +76,7 @@ flowchart TB
     Card -- "REST : portefeuille" --> Wallet
 
     User -. "user.suspended" .-> MQ[(RabbitMQ)]
-    Fraud -. "fraud.review.completed (prévu)" .-> MQ
+    Fraud -. "fraud.review.completed" .-> MQ
     MQ -. "événement" .-> Card
     MQ -. "événement" .-> Wallet
     MQ -. "événement" .-> Payment
@@ -87,6 +87,21 @@ flowchart TB
 **Principe de séparation :** chaque microservice conserve ses propres données. Les identifiants `userId`, `walletId`, `cardId` et `paymentId` sont des références logiques entre services, et non des clés étrangères SQL entre bases distinctes.
 
 ## 4. API REST principales
+
+Les nouvelles operations de phase 3 sont detaillees dans le [bilan CRUD et regles metier](Documentation/validation_phase_3.md), avec la matrice avant/apres, les permissions et une fiche de presentation pour chacun des cinq microservices. Leur integration dans les boutons Angular attend la phase 4.
+
+| Domaine | Operation ajoutee | Regle principale |
+|---|---|---|
+| Wallet client | `PATCH /api/wallets/{id}` | Libelle uniquement ; aucun solde ni statut librement modifiable |
+| Wallet client | `PATCH /api/wallets/{id}/block` | Son propre portefeuille, motif obligatoire, fonds conserves |
+| Wallet client | `DELETE /api/wallets/{id}` | Cloture logique, solde nul, aucun blocage/engagement, cartes resiliees |
+| Wallet admin | `/api/admin/wallets/**` | ADMIN pour consulter, bloquer, debloquer avec resolution et cloturer avec motif |
+| Card client | `DELETE /api/cards/{id}` | Resiliation definitive, sans autorisation de paiement en cours |
+| Card admin | `/api/admin/cards/**` | ADMIN ; memes controles metier que les operations du titulaire |
+| User admin | `GET` et `DELETE /api/admin/users/{id}` | Lecture autorisee ; fermeture logique apres suspension et verification financiere |
+| Fraud analyste | `GET /api/admin/fraud/alerts/{id}/history` | Historique reserve a FRAUD_ANALYST |
+
+Payment conserve ses operations de creation, lecture, reprise et annulation. Les PUT/DELETE generiques de paiement sont retires ; le montant et les parties d'une transaction executee restent immuables. Un paiement incertain n'est declare annule qu'apres confirmation durable par Wallet. Les comptes, cartes, portefeuilles et transactions ne sont pas effaces physiquement par ces API.
 
 | Service | Méthode | Endpoint | Utilisation |
 |---|---|---|---|
@@ -129,12 +144,24 @@ flowchart TB
 
 - **Synchrone (REST / OpenFeign) :** obtenir immédiatement un résultat nécessaire à une opération, comme la validation d'une carte ou le verdict antifraude.
 - **Asynchrone (RabbitMQ) :** diffuser des événements comme `user.suspended`, `card.blocked`, `fraud.alert.created`, `fraud.review.completed` et `payment.completed`, suivant l'avancement de chaque service.
-- **Authentification (cible) :** Keycloak émet les JWT ; User Service conserve profils, rôles et statuts KYC.
+- **Authentification :** le frontend obtient un JWT via Keycloak et l'envoie en Bearer ; User Service conserve profils, rôles et statuts KYC. Voir [le guide frontend](Frontend/README.md).
 - **Traçabilité :** historiques des paiements, cartes et portefeuilles.
 - **Fiabilité :** gestion des timeouts, Circuit Breaker avec fallback ; idempotence, outbox et compensation à compléter selon les flux.
 - **Sécurité des cartes :** utilisation de cartes de test simulées ou tokenisées, sans stockage de numéro bancaire complet.
 
 ## 7. Validation — API Gateway, Eureka, Load Balancing et Circuit Breaker
+
+### Swagger centralisé
+
+Dans le déploiement local, ouvrez [Swagger UI](http://localhost:18090/swagger-ui.html).
+Le sélecteur en haut de la page propose User, Wallet, Payment, Card, Fraud et Gateway.
+La passerelle récupère chaque définition via Eureka et limite les chemins aux routes publiques du service.
+
+1. Choisissez le service. Pour une première lecture, ouvrez **User → GET /api/users/me**.
+2. Cliquez sur **Authorize** et collez uniquement le jeton d’accès Keycloak dans **Keycloak**. Swagger ajoute automatiquement le préfixe Bearer.
+3. Cliquez sur **Try it out**, puis **Execute**. Vérifiez que la requête utilise `http://localhost:18090/api/`.
+
+Le client peut consulter ses alertes via `GET /api/fraud/alerts/me`. La revue des alertes exige le rôle `FRAUD_ANALYST` et la liste des utilisateurs le rôle `ADMIN`. Les opérations de création et de mise à jour agissent sur les données de l’environnement ouvert.
 
 ### Objectif
 
@@ -225,7 +252,72 @@ SafePay-Microservices/
 
 ## 9. Lancement du projet
 
-Les microservices peuvent être lancés localement depuis leurs projets respectifs, avec les dépendances nécessaires (bases de données, variables d'environnement et Discovery Server). Une configuration `Backend/compose.yaml` est également prévue pour faciliter l'exécution coordonnée.
+Le fichier de référence est `docker-compose.yml` à la racine. La variante locale existante conserve les publications Windows utilisées pendant les démonstrations :
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.local-test.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.local-test.yml ps
+pwsh -File scripts/Test-DeploymentReadOnly.ps1
+```
+
+Un `.env` local contenant `COMPOSE_FILE=docker-compose.yml;docker-compose.local-test.yml` permet d'utiliser simplement `docker compose up -d --build` sous Windows, avec les mêmes ports. Ne pas ajouter ce fichier à Git. Le Compose seul conserve ses ports de référence ; la variante locale évite notamment le port Windows réservé 8761.
+
+| Accès local | Port hôte | Port interne |
+|---|---:|---:|
+| Angular / Nginx | 4200 | 80 |
+| Gateway / Swagger | 18090 | 8090 |
+| Keycloak | 8099 | 8099 |
+| Eureka | 18761 | 8761 |
+| Config Server | 8888 | 8888 |
+| User / Wallet / Payment / Card | 18086 / 18088 / 18087 / 18084 | 8086 / 8088 / 8087 / 8084 |
+| Fraud | 8085 | 8085 |
+| MySQL User | Aucun port publié | 3306 |
+| MySQL Card / PostgreSQL / RabbitMQ | 13307 / 5432 / 5673 | 3306 / 5432 / 5672 |
+| Console RabbitMQ | 15673 | 15672 |
+
+Les services attendent leurs dépendances saines ; la Gateway attend aussi les cinq destinations métier dans son registre Eureka. Les JVM sont limitées à un tas de 256 Mio par défaut, avec deux processeurs actifs et des pools SQL réduits. Cela ne constitue pas une limite sur toute la mémoire du conteneur.
+
+### MySQL User et reprise des profils
+
+User utilise la base dédiée `db_user`, le volume `user_mysql_data` et un compte limité à `SELECT`, `INSERT`, `UPDATE`. Le service actuel ne supprime aucune ligne ; DELETE et les modifications de schéma sont refusés. Le schéma est créé par les scripts de provisionnement ; Hibernate le valide sans le modifier. H2 n'est plus livré dans l'application User et reste une dépendance de test.
+
+Personnaliser les variables de [`.env.example`](.env.example) dans un `.env` privé : `USER_DB_USER`, `USER_DB_PASSWORD`, `USER_DB_ROOT_PASSWORD`, `KEYCLOAK_PUBLIC_URL`, `SAFEPAY_SEED_ENABLED`, `SAFEPAY_JAVA_OPTS`. Les valeurs de démonstration publiées ne sont pas des secrets de production. Le nom d'utilisateur SQL accepte les caractères alphanumériques et le souligné. `USER_DB_URL` permet un lancement User hors Docker vers une base MySQL préalablement provisionnée ; aucune base User n'est publiée sur l'hôte par défaut.
+
+Pour une ancienne instance User encore accessible, exporter les profils **avant son arrêt** :
+
+```powershell
+pwsh -File scripts/Backup-UserProfiles.ps1 -Destination C:/chemin/prive/users.json
+pwsh -File scripts/New-UserMigrationOverride.ps1 -Snapshot C:/chemin/prive/users.json
+docker compose -f docker-compose.yml -f docker-compose.local-test.yml -f .local/user-migration.json up -d --build
+```
+
+Le premier script demande un jeton administrateur sans l'écrire sur disque. L'import conserve UUID, liens Keycloak, statuts et dates ; une base déjà remplie et différente de l'export fait échouer la reprise au lieu d'écraser les données. Après vérification, relancer **sans** `.local/user-migration.json` pour retirer le mode migration avant les modifications de profils :
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.local-test.yml up -d
+```
+
+L'export HTTP reprend les profils accessibles, pas une sauvegarde SQL complète de l'ancienne H2 volatile ni de son outbox. Les données déjà perdues lors d'anciens arrêts ne peuvent pas être reconstruites. Les mots de passe et utilisateurs d'authentification restent dans Keycloak. Les scripts d'initialisation MySQL ne s'exécutent que sur une base neuve : modifier un mot de passe dans `.env` ne change pas celui d'un volume existant.
+
+### Keycloak et copie isolée
+
+Le realm contient les rôles intégrés référencés par ses composites pour permettre une première importation. Un realm déjà présent est conservé au démarrage ; éditer le JSON ne met pas à jour les comptes existants. Voir la [documentation Keycloak sur l'import](https://www.keycloak.org/server/importExport). Le volume `keycloak_data` est conservé. Les URL publiques et les URL JWKS internes restent distinctes.
+
+Les comptes de démonstration sont `client@safepay.tn`, `receiver@safepay.tn`, `analyste@safepay.tn` et `admin@safepay.tn`. Utiliser les identifiants de démonstration fournis avec le projet ; ne jamais y remplacer les valeurs par des secrets réels suivis par Git.
+
+```powershell
+pwsh -File scripts/New-ValidationEnvironment.ps1
+docker compose -p safepay-validation -f .local/validation/compose.json up -d --build
+pwsh -File scripts/Test-ValidationInfrastructure.ps1
+pwsh -File scripts/Test-KeycloakPersistence.ps1
+pwsh -File scripts/Test-ValidationTransfers.ps1
+```
+
+La copie utilise ses propres volumes, réseau et noms de conteneurs, avec frontend 24200, Gateway 28090 et Keycloak 28099. Le test de transfert crée exclusivement des soldes fictifs dans cette copie. Le test de persistance modifie temporairement un téléphone puis le restaure. Arrêter une copie avec `docker compose ... stop` conserve ses volumes.
+
+La matrice CRUD, les limites H2 restantes, les résultats et le rollback sont détaillés dans le [bilan des phases 1 et 2](Documentation/validation_phases_1_2.md). Prometheus et Grafana ne sont pas installés pendant cette phase et n'ont donc pas d'URL d'accès.
+
+Les lancements individuels et `Backend/compose.yaml` restent des configurations distinctes, non couvertes par la validation du Compose racine.
 
 Pour la validation Gateway / Eureka / Circuit Breaker :
 

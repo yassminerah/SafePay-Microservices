@@ -24,6 +24,7 @@ public class CardStatusHistory {
 
     @Column(nullable = false)
     private String reason;
+    private String actor;
 
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
@@ -63,6 +64,8 @@ public class CardStatusHistory {
     public String getReason() {
         return reason;
     }
+    public String getActor() { return actor; }
+    public void setActor(String actor) { this.actor = actor; }
 
     public void setReason(String reason) {
         this.reason = reason;

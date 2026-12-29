@@ -37,11 +37,36 @@ class Settings(BaseSettings):
     # Regles de detection (rapport 4.9 : montant, frequence, pays)
     safepay_fraud_amount_suspicious: Decimal = Decimal("5000")
     safepay_fraud_amount_rejected: Decimal = Decimal("20000")
+    safepay_fraud_amount_suspicious_eur: Decimal = Decimal("5000")
+    safepay_fraud_amount_rejected_eur: Decimal = Decimal("20000")
+    safepay_fraud_amount_suspicious_usd: Decimal = Decimal("5000")
+    safepay_fraud_amount_rejected_usd: Decimal = Decimal("20000")
     safepay_fraud_frequency_max_checks: int = 3
     safepay_fraud_frequency_window_minutes: int = 10
     safepay_fraud_home_country: str = "TN"
     safepay_fraud_score_suspicious: int = 40
     safepay_fraud_score_rejected: int = 80
+
+    # User Service (verification obligatoire d'eligibilite)
+    user_service_url: str = "http://localhost:8086"
+    user_service_timeout_seconds: float = 2.0
+    service_token_url: str = "http://localhost:8099/realms/SafePay/protocol/openid-connect/token"
+    service_client_id: str = "fraud-service"
+    service_client_secret: str = ""
+
+    # Verification locale des JWT emis par le realm SafePay.
+    keycloak_issuer: str = "http://localhost:8099/realms/SafePay"
+    keycloak_jwks_url: str = "http://localhost:8099/realms/SafePay/protocol/openid-connect/certs"
+
+    # RabbitMQ (aligne sur Backend/compose.yaml)
+    spring_rabbitmq_host: str = "localhost"
+    spring_rabbitmq_port: int = 5672
+    spring_rabbitmq_username: str = "wallet"
+    spring_rabbitmq_password: str = "wallet-dev"
+    safepay_events_exchange: str = "safepay.events"
+    safepay_fraud_payment_queue: str = "safepay.fraud.payment-events"
+    safepay_outbox_poll_seconds: float = 2.0
+    rabbitmq_enabled: bool = True
 
     model_config = SettingsConfigDict(
         env_file=".env",

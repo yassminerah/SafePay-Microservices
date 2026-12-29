@@ -16,6 +16,9 @@ class FraudCheckRepository:
         stmt = select(FraudCheck.id).where(FraudCheck.payment_id == payment_id).limit(1)
         return self.db.execute(stmt).first() is not None
 
+    def find_by_payment_id(self, payment_id: UUID) -> Optional[FraudCheck]:
+        return self.db.scalar(select(FraudCheck).where(FraudCheck.payment_id == payment_id))
+
     def count_by_user_id_and_checked_at_after(
         self, user_id: UUID, since: datetime
     ) -> int:

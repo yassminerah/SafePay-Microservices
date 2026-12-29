@@ -1,15 +1,21 @@
 import json
+from statistics import median
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional
 from uuid import UUID
 
 from sqlalchemy.orm import Session
+from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 
+from app.clients import is_user_eligible
 from app.config import settings
+from app.messaging import add_event
 from app.exceptions import ConflictException, ResourceNotFoundException
-from app.models.entities import FraudAlert, FraudCheck
-from app.models.enums import AlertStatus, FraudVerdict
+from app.models.entities import FraudAlert, FraudCheck, FraudContext, KnownDevice
+from app.models.enums import AlertStatus, FraudVerdict, ReviewDecision
+from sqlalchemy import or_
 from app.repositories.fraud_alert_repository import FraudAlertRepository
 from app.repositories.fraud_check_repository import FraudCheckRepository
 from app.schemas.fraud import FraudCheckRequest, FraudCheckResponse
@@ -26,6 +32,11 @@ class FraudCheckService:
     WEIGHT_AMOUNT_VERY_HIGH = 80
     WEIGHT_HIGH_FREQUENCY = 30
     WEIGHT_FOREIGN_COUNTRY = 20
+    WEIGHT_NEW_DEVICE = 40
+    WEIGHT_NEW_COUNTRY = 20
+    WEIGHT_UNUSUAL_AMOUNT = 40
+    WEIGHT_REPETITIVE_OPERATION = 40
+    WEIGHT_ACCOUNT_NOT_ELIGIBLE = 80
 
     def __init__(
         self,
@@ -51,19 +62,33 @@ class FraudCheckService:
 
     def evaluate(self, req: FraudCheckRequest) -> FraudCheckResponse:
         """Appele par Payment (POST /internal/fraud/checks) avant tout mouvement de fonds."""
-        if self.checks.exists_by_payment_id(req.paymentId):
-            raise ConflictException(
-                f"Une verification existe deja pour le paiement {req.paymentId}"
-            )
+        existing = self.checks.find_by_payment_id(req.paymentId)
+        if existing is not None:
+            context = self.db.get(FraudContext, req.paymentId)
+            if (existing.user_id != req.userId or existing.amount != req.amount
+                    or (context is not None and (
+                        context.currency != req.currency
+                        or context.destination_wallet_id != req.destinationWalletId
+                        or context.country != req.country
+                        or context.device_id != req.deviceId))):
+                raise ConflictException("paymentId deja utilise pour une autre operation")
+            return self.get_by_id(existing.id)
 
         rules: List[str] = []
         score = 0
 
         # Regle 1 : montant
-        if req.amount >= self.rejected_amount:
+        suspicious_amount, rejected_amount = {
+            "TND": (self.suspicious_amount, self.rejected_amount),
+            "EUR": (settings.safepay_fraud_amount_suspicious_eur,
+                    settings.safepay_fraud_amount_rejected_eur),
+            "USD": (settings.safepay_fraud_amount_suspicious_usd,
+                    settings.safepay_fraud_amount_rejected_usd),
+        }[req.currency]
+        if req.amount >= rejected_amount:
             rules.append("AMOUNT_VERY_HIGH")
             score += self.WEIGHT_AMOUNT_VERY_HIGH
-        elif req.amount >= self.suspicious_amount:
+        elif req.amount >= suspicious_amount:
             rules.append("AMOUNT_HIGH")
             score += self.WEIGHT_AMOUNT_HIGH
 
@@ -74,6 +99,30 @@ class FraudCheckService:
             rules.append("HIGH_FREQUENCY")
             score += self.WEIGHT_HIGH_FREQUENCY
 
+        history = self.db.execute(
+            select(FraudContext.amount).join(FraudCheck, FraudContext.payment_id == FraudCheck.payment_id)
+            .where(FraudContext.user_id == req.userId,
+                   FraudContext.currency == req.currency,
+                   FraudContext.checked_at > datetime.now(timezone.utc) - timedelta(days=30),
+                   FraudCheck.verdict == FraudVerdict.APPROVED)
+            .order_by(FraudContext.checked_at.desc()).limit(20)
+        ).scalars().all()
+        if len(history) >= 3 and req.amount >= max(Decimal(str(median(history))) * 3,
+                                                     suspicious_amount / 4):
+            rules.append("UNUSUAL_AMOUNT")
+            score += self.WEIGHT_UNUSUAL_AMOUNT
+
+        if req.destinationWalletId is not None:
+            repeat_count = self.db.scalar(select(func.count()).select_from(FraudContext).where(
+                FraudContext.user_id == req.userId,
+                FraudContext.destination_wallet_id == req.destinationWalletId,
+                FraudContext.currency == req.currency,
+                FraudContext.amount == req.amount,
+                FraudContext.checked_at > datetime.now(timezone.utc) - timedelta(minutes=2))) or 0
+            if repeat_count >= 2:
+                rules.append("REPETITIVE_OPERATION")
+                score += self.WEIGHT_REPETITIVE_OPERATION
+
         # Regle 3 : pays different du pays d'origine (si le pays est fourni)
         if (
             req.country is not None
@@ -82,6 +131,32 @@ class FraudCheckService:
         ):
             rules.append("FOREIGN_COUNTRY")
             score += self.WEIGHT_FOREIGN_COUNTRY
+
+        if req.country:
+            known_countries = set(self.db.execute(select(FraudContext.country).join(
+                FraudCheck, FraudContext.payment_id == FraudCheck.payment_id)
+                .outerjoin(FraudAlert, FraudAlert.fraud_check_id == FraudCheck.id).where(
+                FraudContext.user_id == req.userId, FraudContext.country.is_not(None),
+                or_(FraudCheck.verdict == FraudVerdict.APPROVED,
+                    FraudAlert.decision == ReviewDecision.APPROVED))).scalars().all())
+            if known_countries and req.country not in known_countries:
+                rules.append("NEW_COUNTRY")
+                score += self.WEIGHT_NEW_COUNTRY
+
+        known = None
+        if req.deviceId:
+            known_count = self.db.scalar(select(func.count()).select_from(KnownDevice)
+                                         .where(KnownDevice.user_id == req.userId)) or 0
+            known = self.db.scalar(select(KnownDevice).where(
+                KnownDevice.user_id == req.userId, KnownDevice.device_id == req.deviceId))
+            if known_count > 0 and known is None:
+                rules.append("NEW_DEVICE")
+                score += self.WEIGHT_NEW_DEVICE
+
+        # Regle 4 : compte non eligible selon User Service (controle obligatoire)
+        if is_user_eligible(req.userId) is False:
+            rules.append("ACCOUNT_NOT_ELIGIBLE")
+            score += self.WEIGHT_ACCOUNT_NOT_ELIGIBLE
 
         score = min(score, 100)
         if score >= self.rejected_score:
@@ -99,7 +174,20 @@ class FraudCheckService:
             verdict=verdict,
             rules_triggered=json.dumps(rules),
         )
-        saved = self.checks.save(check)
+        try:
+            saved = self.checks.save(check)
+        except IntegrityError:
+            self.db.rollback()
+            concurrent = self.checks.find_by_payment_id(req.paymentId)
+            if concurrent is None:
+                raise
+            return self.evaluate(req)
+        self.db.add(FraudContext(payment_id=req.paymentId, user_id=req.userId,
+                                 amount=req.amount, currency=req.currency,
+                                 country=req.country, device_id=req.deviceId,
+                                 destination_wallet_id=req.destinationWalletId))
+        if req.deviceId and verdict == FraudVerdict.APPROVED and known is None:
+            self.db.add(KnownDevice(user_id=req.userId, device_id=req.deviceId))
 
         # SUSPICIOUS => une alerte OPEN est creee ; Payment garde PENDING_REVIEW sans debit.
         alert_id: Optional[UUID] = None
@@ -110,6 +198,10 @@ class FraudCheckService:
                 status=AlertStatus.OPEN,
             )
             alert_id = self.alerts.save(alert).id
+            add_event(self.db, "fraud.alert.created", {
+                "alertId": alert_id, "paymentId": saved.payment_id,
+                "userId": saved.user_id, "riskScore": saved.risk_score,
+            })
 
         self.db.commit()
         return self._to_response(saved, alert_id)

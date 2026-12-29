@@ -12,7 +12,10 @@ import tn.esprit.wallet.entities.Wallet;
 import tn.esprit.wallet.enums.WalletStatus;
 
 public interface WalletRepository extends JpaRepository<Wallet, UUID> {
+    long countByStatus(tn.esprit.wallet.enums.WalletStatus status);
+
     List<Wallet> findByUserId(UUID userId);
+    boolean existsByUserIdAndCurrency(UUID userId, String currency);
     @Query("select w.id from Wallet w where w.userId = :userId order by w.id")
     List<UUID> findIdsByUserId(@Param("userId") UUID userId);
     List<Wallet> findByStatus(WalletStatus status);

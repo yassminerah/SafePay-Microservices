@@ -8,7 +8,10 @@ from app.config import settings
 from app.database import Base, engine
 from app.eureka import start_eureka, stop_eureka
 from app.exceptions import register_exception_handlers
+from app.messaging import start_messaging
 from app.routers import actuator_router, admin_fraud_router, internal_fraud_router
+from app.routers.client_fraud import router as client_fraud_router
+from app.monitoring import metrics, observe_request
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -23,9 +26,12 @@ async def lifespan(app: FastAPI):
         logger.warning("Database initialization skipped or failed at startup: %s", exc)
 
     await start_eureka()
+    stop, thread = start_messaging()
     try:
         yield
     finally:
+        stop.set()
+        thread.join(timeout=5)
         await stop_eureka()
 
 
@@ -40,9 +46,12 @@ def create_app(enable_lifespan: bool = True) -> FastAPI:
     )
 
     register_exception_handlers(app)
+    app.middleware("http")(observe_request)
+    app.add_api_route("/actuator/prometheus", metrics, methods=["GET"], include_in_schema=False)
 
     app.include_router(internal_fraud_router)
     app.include_router(admin_fraud_router)
+    app.include_router(client_fraud_router)
     app.include_router(actuator_router)
 
     return app

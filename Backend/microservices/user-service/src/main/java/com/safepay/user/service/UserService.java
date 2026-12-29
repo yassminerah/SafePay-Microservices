@@ -18,6 +18,7 @@ import com.safepay.user.entity.Role;
 import com.safepay.user.entity.User;
 import com.safepay.user.exception.ConflictException;
 import com.safepay.user.exception.ResourceNotFoundException;
+import com.safepay.user.messaging.UserEvents;
 import com.safepay.user.repository.UserRepository;
 
 @Service
@@ -25,29 +26,64 @@ import com.safepay.user.repository.UserRepository;
 public class UserService {
 
     private final UserRepository repository;
+    private final UserEvents events;
+    private final AccountClosureChecks closureChecks;
 
-    public UserService(UserRepository repository) {
+    public UserService(UserRepository repository, UserEvents events, AccountClosureChecks closureChecks) {
         this.repository = repository;
+        this.events = events;
+        this.closureChecks = closureChecks;
     }
 
-    public UserResponse create(CreateUserRequest req) {
+    /**
+     * Cree le profil metier de l'utilisateur authentifie (keycloakId = sub du JWT).
+     * Le role est toujours CLIENT : un ADMIN / FRAUD_ANALYST est attribue dans Keycloak, jamais par ce endpoint.
+     */
+    public UserResponse register(CreateUserRequest req, String keycloakId) {
         String email = normalize(req.email());
         if (repository.existsByEmailIgnoreCase(email)) {
             throw new ConflictException("Un compte existe deja avec l'email " + email);
         }
-        if (req.keycloakId() != null && repository.existsByKeycloakId(req.keycloakId())) {
-            throw new ConflictException("keycloakId deja utilise");
+        if (repository.existsByKeycloakId(keycloakId)) {
+            throw new ConflictException("Un profil existe deja pour cet utilisateur Keycloak");
         }
         User u = new User();
         u.setFirstName(req.firstName().trim());
         u.setLastName(req.lastName().trim());
         u.setEmail(email);
         u.setPhoneNumber(req.phoneNumber());
-        u.setKeycloakId(req.keycloakId());
-        u.setRole(req.role() != null ? req.role() : Role.CLIENT);
+        u.setKeycloakId(keycloakId);
+        u.setRole(Role.CLIENT);
         u.setKycStatus(KycStatus.PENDING);
         u.setAccountStatus(AccountStatus.ACTIVE);
         return UserResponse.from(repository.save(u));
+    }
+
+    /**
+     * Retrouve l'utilisateur courant a partir du JWT : d'abord par keycloakId (= sub), sinon par email
+     * (premier appel : le profil existant est alors lie au compte Keycloak).
+     */
+    public User resolveCurrent(String keycloakId, String email) {
+        if (keycloakId != null) {
+            var byKc = repository.findByKeycloakId(keycloakId);
+            if (byKc.isPresent()) {
+                return byKc.get();
+            }
+        }
+        if (email != null) {
+            var byEmail = repository.findByEmailIgnoreCase(email.trim());
+            if (byEmail.isPresent()) {
+                User u = byEmail.get();
+                if (u.getKeycloakId() == null && keycloakId != null) {
+                    repository.linkKeycloakIfAbsent(u.getId(), keycloakId);
+                    u = find(u.getId());
+                }
+                if (keycloakId == null || keycloakId.equals(u.getKeycloakId())) {
+                    return u;
+                }
+            }
+        }
+        throw new ResourceNotFoundException("Aucun profil utilisateur associe a ce compte Keycloak");
     }
 
     @Transactional(readOnly = true)
@@ -61,12 +97,13 @@ public class UserService {
     }
 
     public UserResponse updateProfile(UUID id, UpdateProfileRequest req) {
-        User u = find(id);
+        User u = lock(id);
+        if (u.getAccountStatus() == AccountStatus.CLOSED) throw new ConflictException("Le compte est CLOSED");
         if (req.firstName() != null) {
-            u.setFirstName(req.firstName().trim());
+            u.setFirstName(name(req.firstName()));
         }
         if (req.lastName() != null) {
-            u.setLastName(req.lastName().trim());
+            u.setLastName(name(req.lastName()));
         }
         if (req.phoneNumber() != null) {
             u.setPhoneNumber(req.phoneNumber());
@@ -82,20 +119,36 @@ public class UserService {
     }
 
     /** Regles : un compte CLOSED est definitif ; demander le statut deja en place est un conflit. */
-    public UserResponse changeStatus(UUID id, UpdateStatusRequest req) {
-        User u = find(id);
+    public UserResponse changeStatus(UUID id, UpdateStatusRequest req, String adminBearer) {
+        User u = lock(id);
         if (u.getAccountStatus() == AccountStatus.CLOSED) {
             throw new ConflictException("Le compte est CLOSED : aucun changement de statut n'est possible");
         }
         if (u.getAccountStatus() == req.status()) {
             throw new ConflictException("Le compte est deja " + req.status());
         }
+        AccountStatus previous = u.getAccountStatus();
+        if (req.status() == AccountStatus.CLOSED) {
+            if (previous != AccountStatus.SUSPENDED)
+                throw new ConflictException("Suspendez le compte avant sa fermeture definitive");
+            closureChecks.prepare(id, adminBearer);
+        }
+        if (req.status() == AccountStatus.ACTIVE && previous == AccountStatus.SUSPENDED)
+            closureChecks.release(id, adminBearer);
         u.setAccountStatus(req.status());
-        return UserResponse.from(repository.save(u));
+        User saved = repository.save(u);
+        // Evenements asynchrones (outbox, meme transaction que le changement de statut)
+        if (req.status() == AccountStatus.SUSPENDED || req.status() == AccountStatus.CLOSED) {
+            events.userSuspended(saved.getId());
+        } else if (req.status() == AccountStatus.ACTIVE && previous == AccountStatus.SUSPENDED) {
+            events.userReactivated(saved.getId());
+        }
+        return UserResponse.from(saved);
     }
 
     public UserResponse changeKyc(UUID id, UpdateKycRequest req) {
-        User u = find(id);
+        User u = lock(id);
+        if (u.getAccountStatus() == AccountStatus.CLOSED) throw new ConflictException("Le compte est CLOSED");
         u.setKycStatus(req.kycStatus());
         return UserResponse.from(repository.save(u));
     }
@@ -123,7 +176,24 @@ public class UserService {
                 .orElseThrow(() -> new ResourceNotFoundException("Utilisateur introuvable : " + id));
     }
 
+    public void close(UUID id, String adminBearer) {
+        User u = lock(id);
+        if (u.getAccountStatus() == AccountStatus.CLOSED) return;
+        changeStatus(id, new UpdateStatusRequest(AccountStatus.CLOSED), adminBearer);
+    }
+
+    private User lock(UUID id) {
+        return repository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Utilisateur introuvable : " + id));
+    }
+
+    private String name(String value) {
+        if (value.isBlank()) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "Nom vide");
+        return value.trim();
+    }
+
     private String normalize(String email) {
-        return email.trim().toLowerCase();
+        return email.trim().toLowerCase(java.util.Locale.ROOT);
     }
 }

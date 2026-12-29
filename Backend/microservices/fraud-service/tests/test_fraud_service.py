@@ -1,19 +1,31 @@
 import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
 from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
+from fastapi import HTTPException
 from sqlalchemy import create_engine
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.config import settings
 from app.database import Base, get_db
 from app.main import create_app
+from app.auth import require_fraud_analyst, require_service, require_client
+from app.auth import jwks
+from app.models.entities import FraudDecisionHistory, PaymentOutcome
+from app.messaging import _handle_payment_event
 
 
 @pytest.fixture()
-def client():
+def client(monkeypatch):
+    monkeypatch.setattr("app.services.fraud_check_service.is_user_eligible", lambda _: True)
     engine = create_engine(
         "sqlite:///:memory:",
         connect_args={"check_same_thread": False},
@@ -32,11 +44,42 @@ def client():
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[require_fraud_analyst] = lambda: uuid.UUID("33333333-3333-3333-3333-333333333333")
+    app.dependency_overrides[require_service] = lambda: uuid.UUID("44444444-4444-4444-4444-444444444444")
+    app.dependency_overrides[require_client] = lambda: uuid.UUID("11111111-1111-1111-1111-111111111111")
 
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
 
     Base.metadata.drop_all(bind=engine)
+
+
+def test_fraud_routes_require_signed_analyst_jwt(monkeypatch):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    monkeypatch.setattr(jwks, "get_signing_key_from_jwt", lambda token: SimpleNamespace(key=key.public_key()))
+    now = datetime.now(timezone.utc)
+    claims = {
+        "iss": settings.keycloak_issuer,
+        "iat": now,
+        "exp": now + timedelta(minutes=5),
+        "sub": str(uuid.uuid4()),
+        "resource_access": {"user-service": {"roles": ["CLIENT"]}},
+    }
+    app = create_app(enable_lifespan=False)
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        assert test_client.get("/api/admin/fraud/alerts").status_code == 401
+        assert test_client.post("/internal/fraud/checks", json={}).status_code == 401
+        client_token = jwt.encode(claims, key, algorithm="RS256")
+        assert test_client.get("/api/admin/fraud/alerts", headers={"Authorization": f"Bearer {client_token}"}).status_code == 403
+        assert test_client.post("/internal/fraud/checks", json={},
+                                headers={"Authorization": f"Bearer {client_token}"}).status_code == 403
+        service_claims = {**claims, "resource_access": {"user-service": {"roles": ["SERVICE"]}}}
+        service_token = jwt.encode(service_claims, key, algorithm="RS256")
+        assert test_client.post("/internal/fraud/checks", json={},
+                                headers={"Authorization": f"Bearer {service_token}"}).status_code == 400
+        wrong_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        invalid_token = jwt.encode(claims, wrong_key, algorithm="RS256")
+        assert test_client.get("/api/admin/fraud/alerts", headers={"Authorization": f"Bearer {invalid_token}"}).status_code == 401
 
 
 def test_config_matches_spring_boot():
@@ -51,6 +94,80 @@ def test_config_matches_spring_boot():
     assert settings.safepay_fraud_home_country == "TN"
     assert settings.safepay_fraud_score_suspicious == 40
     assert settings.safepay_fraud_score_rejected == 80
+
+
+def test_new_device_and_client_alerts_are_scoped(client, monkeypatch):
+    monkeypatch.setattr("app.services.fraud_check_service.is_user_eligible", lambda _: True)
+    user_a = str(uuid.uuid4())
+    user_b = str(uuid.uuid4())
+    def check(user, device):
+        return client.post("/internal/fraud/checks", json={
+            "paymentId": str(uuid.uuid4()), "userId": user, "amount": "100.00",
+            "country": "TN", "deviceId": device,
+        })
+    first = check(user_a, "device-original")
+    assert first.status_code == 200
+    assert first.json()["verdict"] == "APPROVED"
+    second = check(user_a, "device-nouveau")
+    assert second.status_code == 200
+    assert second.json()["verdict"] == "SUSPICIOUS"
+    assert "NEW_DEVICE" in second.json()["rulesTriggered"]
+    check(user_b, "device-original")
+    monkeypatch.setattr("app.routers.client_fraud.current_user_id", lambda _: uuid.UUID(user_a))
+    alerts = client.get("/api/fraud/alerts/me", headers={"Authorization": "Bearer test"})
+    assert alerts.status_code == 200
+    assert len(alerts.json()) == 1
+    assert alerts.json()[0]["paymentId"] == second.json()["paymentId"]
+
+
+def test_context_rules_and_idempotency(client):
+    def check(user, amount, country="TN", device="device-001", destination=None, payment=None):
+        return client.post("/internal/fraud/checks", json={
+            "paymentId": payment or str(uuid.uuid4()), "userId": user,
+            "amount": amount, "currency": "TND", "country": country,
+            "deviceId": device, "destinationWalletId": destination,
+        })
+
+    traveler = str(uuid.uuid4())
+    assert check(traveler, "100.00").json()["verdict"] == "APPROVED"
+    country_change = check(traveler, "110.00", country="FR")
+    assert country_change.status_code == 200
+    assert set(country_change.json()["rulesTriggered"]) == {"FOREIGN_COUNTRY", "NEW_COUNTRY"}
+    assert country_change.json()["verdict"] == "SUSPICIOUS"
+
+    customer = str(uuid.uuid4())
+    for amount in ("100.00", "110.00", "120.00"):
+        assert check(customer, amount).json()["verdict"] == "APPROVED"
+    unusual = check(customer, "1400.00")
+    assert unusual.status_code == 200
+    assert "UNUSUAL_AMOUNT" in unusual.json()["rulesTriggered"]
+
+    repeat_user = str(uuid.uuid4())
+    destination = str(uuid.uuid4())
+    for _ in range(2):
+        assert check(repeat_user, "100.00", destination=destination).json()["verdict"] == "APPROVED"
+    repeated = check(repeat_user, "100.00", destination=destination)
+    assert "REPETITIVE_OPERATION" in repeated.json()["rulesTriggered"]
+    assert repeated.json()["verdict"] == "SUSPICIOUS"
+    replay = check(repeat_user, "100.00", destination=destination,
+                   payment=repeated.json()["paymentId"])
+    assert replay.json()["id"] == repeated.json()["id"]
+    assert check(repeat_user, "101.00", destination=destination,
+                 payment=repeated.json()["paymentId"]).status_code == 409
+
+
+def test_ineligible_and_unavailable_user_checks(client, monkeypatch):
+    request = {"paymentId": str(uuid.uuid4()), "userId": str(uuid.uuid4()),
+               "amount": "100.00", "country": "TN", "deviceId": "device-001"}
+    monkeypatch.setattr("app.services.fraud_check_service.is_user_eligible", lambda _: False)
+    rejected = client.post("/internal/fraud/checks", json=request)
+    assert rejected.status_code == 200
+    assert rejected.json()["verdict"] == "REJECTED"
+    request["paymentId"] = str(uuid.uuid4())
+    def unavailable(_):
+        raise HTTPException(status_code=503, detail="Controle utilisateur indisponible")
+    monkeypatch.setattr("app.services.fraud_check_service.is_user_eligible", unavailable)
+    assert client.post("/internal/fraud/checks", json=request).status_code == 503
 
 
 def test_full_fraud_scenario(client: TestClient):
@@ -74,7 +191,7 @@ def test_full_fraud_scenario(client: TestClient):
     assert b1["rulesTriggered"] == []
     assert b1["alertId"] is None
 
-    # 2. Duplicate paymentId -> 409; negative amount or missing paymentId -> 400
+    # 2. Same paymentId and payload replays the prior verdict without a new alert.
     r_dup = client.post(
         "/internal/fraud/checks",
         json={
@@ -84,8 +201,8 @@ def test_full_fraud_scenario(client: TestClient):
             "country": "TN",
         },
     )
-    assert r_dup.status_code == 409
-    assert r_dup.json()["status"] == 409
+    assert r_dup.status_code == 200
+    assert r_dup.json()["id"] == b1["id"]
 
     r_neg = client.post(
         "/internal/fraud/checks",
@@ -153,8 +270,8 @@ def test_full_fraud_scenario(client: TestClient):
     )
     assert r5.status_code == 200
     b5 = r5.json()
-    assert b5["rulesTriggered"] == ["HIGH_FREQUENCY", "FOREIGN_COUNTRY"]
-    assert b5["riskScore"] == 50
+    assert b5["rulesTriggered"] == ["HIGH_FREQUENCY", "FOREIGN_COUNTRY", "NEW_COUNTRY"]
+    assert b5["riskScore"] == 70
     assert b5["verdict"] == "SUSPICIOUS"
 
     # Separate user for isolated FOREIGN_COUNTRY test -> APPROVED, score 20
@@ -231,39 +348,57 @@ def test_full_fraud_scenario(client: TestClient):
     r_missing_check = client.get(f"/api/admin/fraud/checks/{uuid.uuid4()}")
     assert r_missing_check.status_code == 404
 
-    # 10. Decide alert: missing X-User-Id -> 401; invalid decision -> 400; valid -> 200; replay -> 409
-    r_no_auth = client.patch(
-        f"/api/admin/fraud/alerts/{alert_id}/decision",
-        json={"decision": "APPROVED", "reason": "Client connu"},
-    )
-    assert r_no_auth.status_code == 401
-
+    # 10. Decide alert: identity from JWT dependency; invalid decision -> 400; valid -> 200; replay -> 409
     r_bad_dec = client.patch(
         f"/api/admin/fraud/alerts/{alert_id}/decision",
-        headers={"X-User-Id": analyst_id},
         json={"decision": "MAYBE"},
     )
     assert r_bad_dec.status_code == 400
 
     r_ok_dec = client.patch(
         f"/api/admin/fraud/alerts/{alert_id}/decision",
-        headers={"X-User-Id": analyst_id},
         json={"decision": "APPROVED", "reason": "Client connu"},
     )
     assert r_ok_dec.status_code == 200
     dec_body = r_ok_dec.json()
     assert dec_body["status"] == "RESOLVED"
     assert dec_body["decision"] == "APPROVED"
+    history_response = client.get(f"/api/admin/fraud/alerts/{alert_id}/history")
+    assert history_response.status_code == 200
+    assert len(history_response.json()) == 1
+    assert history_response.json()[0]["decision"] == "APPROVED"
     assert dec_body["reason"] == "Client connu"
     assert dec_body["reviewedBy"] == analyst_id
     assert dec_body["reviewedAt"] is not None
+    session = next(client.app.dependency_overrides[get_db]())
+    try:
+        history = session.scalars(select(FraudDecisionHistory).where(
+            FraudDecisionHistory.alert_id == uuid.UUID(alert_id))).all()
+        assert len(history) == 1
+        assert str(history[0].reviewed_by) == analyst_id
+    finally:
+        session.close()
 
     r_replay = client.patch(
         f"/api/admin/fraud/alerts/{alert_id}/decision",
-        headers={"X-User-Id": analyst_id},
         json={"decision": "REJECTED"},
     )
     assert r_replay.status_code == 409
+
+
+def test_payment_event_replay_is_idempotent(client, monkeypatch):
+    session = next(client.app.dependency_overrides[get_db]())
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=session.bind)
+    session.close()
+    monkeypatch.setattr("app.messaging.SessionLocal", factory)
+    payment_id = uuid.uuid4()
+    body = (f'{{"paymentId":"{payment_id}","userId":"{uuid.uuid4()}"}}').encode()
+    _handle_payment_event("payment.completed", body)
+    _handle_payment_event("payment.completed", body)
+    with factory() as db:
+        assert db.scalar(select(PaymentOutcome).where(
+            PaymentOutcome.payment_id == payment_id)).status == "COMPLETED"
+        assert len(db.scalars(select(PaymentOutcome)).all()) == 1
 
 
 def test_actuator_and_openapi_endpoints(client: TestClient):

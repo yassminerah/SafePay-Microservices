@@ -1,0 +1,341 @@
+{
+  "realm": "SafePay",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": true,
+  "defaultRoles": ["CLIENT"],
+  "clients": [
+    {
+      "clientId": "safepay-frontend",
+      "name": "SafePay Frontend",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://localhost:4200/*",
+        "http://127.0.0.1:4200/*"
+      ],
+      "webOrigins": [
+        "http://localhost:4200",
+        "http://127.0.0.1:4200"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      }
+    },
+    {
+      "clientId": "user-service",
+      "name": "user-service",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "user-service-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true,
+      "redirectUris": [
+        "*"
+      ],
+      "webOrigins": [
+        "*"
+      ],
+      "protocolMappers": [
+        {
+          "name": "client-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "resource_access.${client_id}.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "usermodel.clientRoleMapping.clientId": "user-service",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "realm-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "email",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "email",
+            "claim.name": "email",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "payment-service",
+      "name": "payment-service",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "payment-service-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "client-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "resource_access.user-service.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "usermodel.clientRoleMapping.clientId": "user-service",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "wallet-service",
+      "name": "wallet-service",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "wallet-service-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "client-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "resource_access.user-service.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "usermodel.clientRoleMapping.clientId": "user-service",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
+  {
+    "clientId": "card-service",
+    "name": "card-service",
+    "enabled": true,
+    "protocol": "openid-connect",
+    "publicClient": false,
+    "secret": "card-service-secret",
+    "standardFlowEnabled": false,
+    "directAccessGrantsEnabled": false,
+    "serviceAccountsEnabled": true,
+    "protocolMappers": [
+      {
+        "name": "client-roles",
+        "protocol": "openid-connect",
+        "protocolMapper": "oidc-usermodel-client-role-mapper",
+        "consentRequired": false,
+        "config": {
+          "claim.name": "resource_access.user-service.roles",
+          "jsonType.label": "String",
+          "multivalued": "true",
+          "usermodel.clientRoleMapping.clientId": "user-service",
+          "access.token.claim": "true",
+          "id.token.claim": "false",
+          "userinfo.token.claim": "false"
+        }
+      }
+    ]
+  },
+  {
+    "clientId": "fraud-service",
+    "name": "fraud-service",
+    "enabled": true,
+    "protocol": "openid-connect",
+    "publicClient": false,
+    "secret": "fraud-service-secret",
+    "standardFlowEnabled": false,
+    "directAccessGrantsEnabled": false,
+    "serviceAccountsEnabled": true,
+    "protocolMappers": [
+      {
+        "name": "client-roles",
+        "protocol": "openid-connect",
+        "protocolMapper": "oidc-usermodel-client-role-mapper",
+        "consentRequired": false,
+        "config": {
+          "claim.name": "resource_access.user-service.roles",
+          "jsonType.label": "String",
+          "multivalued": "true",
+          "usermodel.clientRoleMapping.clientId": "user-service",
+          "access.token.claim": "true",
+          "id.token.claim": "false",
+          "userinfo.token.claim": "false"
+        }
+      }
+    ]
+  }
+  ],
+  "roles": {
+    "realm": [
+      { "name": "CLIENT" },
+      { "name": "offline_access", "description": "Offline access" },
+      { "name": "uma_authorization", "description": "UMA authorization" },
+      { "name": "default-roles-safepay", "composite": true,
+        "composites": { "realm": ["CLIENT", "offline_access", "uma_authorization"] } }
+    ],
+    "client": {
+      "user-service": [
+        {
+          "name": "CLIENT"
+        },
+        {
+          "name": "ADMIN"
+        },
+        {
+          "name": "FRAUD_ANALYST"
+        },
+        {
+          "name": "SERVICE"
+        }
+      ]
+    }
+  },
+  "users": [
+    {
+      "username": "client@safepay.tn",
+      "email": "client@safepay.tn",
+      "firstName": "Yassmine",
+      "lastName": "Rahmouni",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "client123",
+          "temporary": false
+        }
+      ],
+      "clientRoles": {
+        "user-service": [
+          "CLIENT"
+        ]
+      }
+    },
+    {
+      "username": "admin@safepay.tn",
+      "email": "admin@safepay.tn",
+      "firstName": "Admin",
+      "lastName": "SafePay",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "admin123",
+          "temporary": false
+        }
+      ],
+      "clientRoles": {
+        "user-service": [
+          "ADMIN"
+        ]
+      }
+    },
+    {
+      "username": "receiver@safepay.tn",
+      "email": "receiver@safepay.tn",
+      "firstName": "Destinataire",
+      "lastName": "SafePay",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "receiver123", "temporary": false }],
+      "clientRoles": { "user-service": ["CLIENT"] }
+    },
+    {
+      "username": "analyste@safepay.tn",
+      "email": "analyste@safepay.tn",
+      "firstName": "Analyste",
+      "lastName": "Fraude",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "analyste123",
+          "temporary": false
+        }
+      ],
+      "clientRoles": {
+        "user-service": [
+          "FRAUD_ANALYST"
+        ]
+      }
+    },
+    {
+      "username": "service-account-wallet-service",
+      "enabled": true,
+      "serviceAccountClientId": "wallet-service",
+      "clientRoles": {
+        "user-service": [
+          "SERVICE"
+        ]
+      }
+    },
+    {
+      "username": "service-account-payment-service",
+      "enabled": true,
+      "serviceAccountClientId": "payment-service",
+      "clientRoles": {
+        "user-service": [
+          "SERVICE"
+        ]
+      }
+    },
+  {
+    "username": "service-account-card-service",
+    "enabled": true,
+    "serviceAccountClientId": "card-service",
+    "clientRoles": {
+      "user-service": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "username": "service-account-fraud-service",
+    "enabled": true,
+    "serviceAccountClientId": "fraud-service",
+    "clientRoles": {
+      "user-service": [
+        "SERVICE"
+      ]
+    }
+  }
+  ]
+}

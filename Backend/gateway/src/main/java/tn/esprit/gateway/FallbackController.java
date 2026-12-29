@@ -24,7 +24,8 @@ public class FallbackController {
             "cards", "card",
             "users", "user-service",
             "payments", "payment-service",
-             "fraud", "fraud-service"
+            "transfers", "payment-service",
+            "fraud", "fraud-service"
     );
 
     @RequestMapping("/fallback/{service}")

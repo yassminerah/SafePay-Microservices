@@ -13,12 +13,30 @@ import tn.esprit.wallet.dto.ErrorResponse;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+    @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+    ResponseEntity<ErrorResponse> status(org.springframework.web.server.ResponseStatusException e, HttpServletRequest request) {
+        return error(HttpStatus.valueOf(e.getStatusCode().value()), e.getReason(), request);
+    }
+    @ExceptionHandler(org.springframework.dao.ConcurrencyFailureException.class)
+    ResponseEntity<ErrorResponse> concurrent(Exception e, HttpServletRequest request) {
+        return error(HttpStatus.CONFLICT, "Operation concurrente ; reessayez", request);
+    }
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    ResponseEntity<ErrorResponse> integrity(Exception e, HttpServletRequest request) {
+        return error(HttpStatus.CONFLICT, "Conflit de donnees", request);
+    }
+    @ExceptionHandler({org.springframework.http.converter.HttpMessageNotReadableException.class,
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class})
+    ResponseEntity<ErrorResponse> malformed(Exception e, HttpServletRequest request) {
+        return error(HttpStatus.BAD_REQUEST, "Requete mal formee", request);
+    }
     @ExceptionHandler(WalletNotFoundException.class)
     ResponseEntity<ErrorResponse> notFound(Exception e, HttpServletRequest request) { return error(HttpStatus.NOT_FOUND, e, request); }
-    @ExceptionHandler({InsufficientBalanceException.class, WalletBlockedException.class,
+    @ExceptionHandler(InsufficientBalanceException.class)
+    ResponseEntity<ErrorResponse> insufficient(Exception e, HttpServletRequest request) { return error(HttpStatus.UNPROCESSABLE_ENTITY, e, request); }
+    @ExceptionHandler({WalletBlockedException.class,
             WalletClosedException.class, CurrencyMismatchException.class,
-            DuplicateOperationException.class, InvalidWalletOperationException.class,
-            DataIntegrityViolationException.class, ObjectOptimisticLockingFailureException.class})
+            DuplicateOperationException.class, InvalidWalletOperationException.class})
     ResponseEntity<ErrorResponse> conflict(Exception e, HttpServletRequest request) { return error(HttpStatus.CONFLICT, e, request); }
     @ExceptionHandler({InvalidAmountException.class, MethodArgumentNotValidException.class,
             IllegalArgumentException.class})

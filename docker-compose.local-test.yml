@@ -1,0 +1,28 @@
+# Variante locale si Windows réserve le port hôte 8761.
+# Les conteneurs continuent à utiliser eureka-server:8761 entre eux.
+services:
+  rabbitmq:
+    ports: !override
+      - "5673:5672"
+      - "15673:15672"
+  mysqldb:
+    ports: !override
+      - "13307:3306"
+  eureka-server:
+    ports: !override
+      - "18761:8761"
+  user-service:
+    ports: !override
+      - "18086:8086"
+  wallet-service:
+    ports: !override
+      - "18088:8088"
+  payment-service:
+    ports: !override
+      - "18087:8087"
+  card:
+    ports: !override
+      - "18084:8084"
+  api-gateway:
+    ports: !override
+      - "18090:8090"

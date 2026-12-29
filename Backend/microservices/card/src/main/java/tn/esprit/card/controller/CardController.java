@@ -1,91 +1,92 @@
 package tn.esprit.card.controller;
 
+import java.util.List;
+import java.util.UUID;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
-
-import tn.esprit.card.dto.CardRequest;
-import tn.esprit.card.dto.CardResponse;
-import tn.esprit.card.dto.CardLimitRequest;
-import tn.esprit.card.dto.CardPaymentValidationRequest;
-
+import tn.esprit.card.dto.*;
+import tn.esprit.card.security.CurrentUser;
 import tn.esprit.card.service.CardService;
-
-import java.util.List;
-import java.util.UUID;
 
 @RestController
 public class CardController {
+    private final CardService cards;
+    private final CurrentUser currentUser;
 
-    private final CardService cardService;
-
-    public CardController(CardService cardService) {
-        this.cardService = cardService;
+    public CardController(CardService cards, CurrentUser currentUser) {
+        this.cards = cards;
+        this.currentUser = currentUser;
     }
 
-    // 1. CREER UNE CARTE
     @PostMapping("/api/cards")
-    public ResponseEntity<CardResponse> createCard(
-            @Valid @RequestBody CardRequest request) {
-
-        CardResponse response = cardService.createCard(request);
-
-        return ResponseEntity
-                .status(HttpStatus.CREATED)
-                .body(response);
+    public ResponseEntity<CardResponse> createCard(@Valid @RequestBody CardRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+        currentUser.requireOwner(request.userId(), jwt);
+        return ResponseEntity.status(HttpStatus.CREATED).body(cards.createCard(request));
     }
 
-    // 2. LISTER LES CARTES
     @GetMapping("/api/cards")
-    public ResponseEntity<List<CardResponse>> getAllCards() {
-
-        return ResponseEntity.ok(cardService.getAllCards());
+    public List<CardResponse> getAllCards(@AuthenticationPrincipal Jwt jwt) {
+        UUID owner = currentUser.id(jwt);
+        return cards.getCardsByUser(owner);
     }
 
-    // 3. CONSULTER UNE CARTE
     @GetMapping("/api/cards/{id}")
-    public ResponseEntity<CardResponse> getCardById(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(cardService.getCardById(id));
+    public CardResponse getCardById(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        CardResponse card = cards.getCardById(id);
+        currentUser.requireOwner(card.userId(), jwt);
+        return card;
     }
 
-    // 4. BLOQUER UNE CARTE
     @PatchMapping("/api/cards/{id}/block")
-    public ResponseEntity<CardResponse> blockCard(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(cardService.blockCard(id));
+    public CardResponse blockCard(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        currentUser.requireOwner(cards.getCardById(id).userId(), jwt);
+        return cards.blockCard(id);
     }
 
-    // 5. DEBLOQUER UNE CARTE
     @PatchMapping("/api/cards/{id}/unblock")
-    public ResponseEntity<CardResponse> unblockCard(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(cardService.unblockCard(id));
+    public CardResponse unblockCard(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        currentUser.requireOwner(cards.getCardById(id).userId(), jwt);
+        return cards.unblockCard(id);
     }
 
-    // 6. MODIFIER LE PLAFOND
     @PutMapping("/api/cards/{id}/limit")
-    public ResponseEntity<CardResponse> updateLimit(
-            @PathVariable UUID id,
-            @Valid @RequestBody CardLimitRequest request) {
-
-        return ResponseEntity.ok(
-                cardService.updateLimit(id, request)
-        );
+    public CardResponse updateLimit(@PathVariable UUID id, @Valid @RequestBody CardLimitRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+        currentUser.requireOwner(cards.getCardById(id).userId(), jwt);
+        return cards.updateLimit(id, request);
     }
 
-    // 7. VALIDER UN PAIEMENT
+    @GetMapping("/internal/cards/{id}")
+    public CardResponse internalCard(@PathVariable UUID id) {
+        return cards.getCardById(id);
+    }
+
+    @DeleteMapping("/api/cards/{id}")
+    public ResponseEntity<Void> terminate(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        currentUser.requireOwner(cards.getCardById(id).userId(), jwt);
+        cards.terminate(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/internal/cards/users/{id}/prepare-close")
+    public void prepareClosure(@PathVariable UUID id) { cards.prepareUserClosure(id); }
+    @PostMapping("/internal/cards/users/{id}/release-close")
+    public void releaseClosure(@PathVariable UUID id) { cards.releaseUserClosure(id); }
+    public record Obligations(boolean pending) {}
+    @GetMapping("/internal/cards/wallets/{id}/obligations")
+    public Obligations obligations(@PathVariable UUID id) { return new Obligations(cards.hasWalletObligations(id)); }
+    @PostMapping("/internal/cards/wallets/{id}/prepare-close")
+    public void prepareWallet(@PathVariable UUID id) { cards.prepareWalletClosure(id); }
+
     @PostMapping("/internal/cards/{id}/validate-payment")
-    public ResponseEntity<Void> validatePayment(
-            @PathVariable UUID id,
+    public ResponseEntity<Void> validatePayment(@PathVariable UUID id,
             @Valid @RequestBody CardPaymentValidationRequest request) {
-
-        cardService.validatePayment(id, request);
-
+        cards.validatePayment(id, request);
         return ResponseEntity.ok().build();
     }
 }

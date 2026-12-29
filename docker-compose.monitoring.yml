@@ -1,0 +1,91 @@
+services:
+  user-service: &metrics-java
+    environment:
+      METRICS_PASSWORD: ${SAFEPAY_METRICS_PASSWORD:?Executer scripts/setup_monitoring.py}
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info,prometheus
+  wallet-service: *metrics-java
+  card: *metrics-java
+  payment-service: *metrics-java
+  api-gateway: *metrics-java
+  eureka-server: *metrics-java
+  config-server: *metrics-java
+  fraud-service:
+    environment:
+      METRICS_PASSWORD: ${SAFEPAY_METRICS_PASSWORD:?Executer scripts/setup_monitoring.py}
+  rabbitmq:
+    volumes:
+      - ./Backend/monitoring/rabbitmq-enabled-plugins:/etc/rabbitmq/enabled_plugins:ro
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: safepay-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.config.file=/etc/prometheus/web.yml
+      - --storage.tsdb.retention.time=3d
+      - --storage.tsdb.retention.size=256MB
+    ports:
+      - "127.0.0.1:19090:9090"
+    volumes:
+      - prometheus_data:/prometheus
+      - ./Backend/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./Backend/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./Backend/monitoring/promtool-client.yml:/etc/prometheus/client.yml:ro
+      - ./.local/monitoring/web.yml:/etc/prometheus/web.yml:ro
+      - ./.local/monitoring/secrets:/etc/prometheus/secrets:ro
+    environment:
+      GOMAXPROCS: "2"
+      GOMEMLIMIT: 192MiB
+    mem_limit: 256m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "promtool", "check", "ready", "--http.config.file=/etc/prometheus/client.yml", "--url=http://localhost:9090"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - safepay-net
+
+  grafana:
+    image: grafana/grafana:12.3.0
+    container_name: safepay-grafana
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:13000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-password
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/safepay.json
+      GF_METRICS_ENABLED: "true"
+      GF_METRICS_BASIC_AUTH_USERNAME: safepay-metrics
+      GF_METRICS_BASIC_AUTH_PASSWORD__FILE: /run/secrets/metrics-password
+      SAFEPAY_PROMETHEUS_PASSWORD: ${SAFEPAY_PROMETHEUS_PASSWORD:?Executer scripts/setup_monitoring.py}
+      GOMAXPROCS: "2"
+      GOMEMLIMIT: 256MiB
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./Backend/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./Backend/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./.local/monitoring/secrets/grafana-password:/run/secrets/grafana-password:ro
+      - ./.local/monitoring/secrets/metrics-password:/run/secrets/metrics-password:ro
+      - ./.local/monitoring/secrets/prometheus-password:/run/secrets/prometheus-password:ro
+    mem_limit: 384m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - safepay-net
+
+volumes:
+  prometheus_data:
+  grafana_data:

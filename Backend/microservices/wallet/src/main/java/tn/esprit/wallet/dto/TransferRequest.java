@@ -9,4 +9,5 @@ import java.util.UUID;
 
 public record TransferRequest(@NotNull UUID sourceWalletId, @NotNull UUID targetWalletId,
         @NotNull UUID operationId,
-        @NotNull @DecimalMin("0.01") @Digits(integer = 17, fraction = 2) @Schema(example = "10.00") BigDecimal amount) {}
+        @NotNull @DecimalMin("0.01") @Digits(integer = 17, fraction = 2) @Schema(example = "10.00") BigDecimal amount,
+        UUID userId, String currency, ExchangeQuote exchange) {}

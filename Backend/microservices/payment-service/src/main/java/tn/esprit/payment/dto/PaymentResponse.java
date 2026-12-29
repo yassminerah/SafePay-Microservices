@@ -22,12 +22,13 @@ public record PaymentResponse(
         String idempotencyKey,
         String failureReason,
         LocalDateTime createdAt,
-        LocalDateTime completedAt
+        LocalDateTime completedAt,
+        tn.esprit.payment.domain.Exchange exchange
 ) {
     public static PaymentResponse from(Payment p) {
         return new PaymentResponse(p.getId(), p.getUserId(), p.getSourceWalletId(), p.getDestinationWalletId(),
                 p.getCardId(), p.getPaymentType(), p.getAmount(), p.getCurrency(), p.getStatus(),
                 p.getFraudCheckId(), p.getIdempotencyKey(), p.getFailureReason(),
-                p.getCreatedAt(), p.getCompletedAt());
+                p.getCreatedAt(), p.getCompletedAt(), p.getExchange());
     }
 }

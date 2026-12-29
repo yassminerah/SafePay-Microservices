@@ -37,7 +37,10 @@ class FraudAlertRepository:
         )
         return self.db.execute(stmt).scalars().first()
 
-    def find_by_id(self, alert_id: UUID) -> Optional[FraudAlert]:
+    def find_by_id(self, alert_id: UUID, *, for_update: bool = False) -> Optional[FraudAlert]:
+        if for_update:
+            stmt = select(FraudAlert).where(FraudAlert.id == alert_id).with_for_update()
+            return self.db.execute(stmt.execution_options(populate_existing=True)).scalars().first()
         return self.db.get(FraudAlert, alert_id)
 
     def save(self, alert: FraudAlert) -> FraudAlert:

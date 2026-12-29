@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.auth import require_service
 from app.schemas.fraud import FraudCheckRequest, FraudCheckResponse
 from app.services.fraud_check_service import FraudCheckService
 
@@ -9,6 +10,7 @@ from app.services.fraud_check_service import FraudCheckService
 router = APIRouter(
     prefix="/internal/fraud",
     tags=["Interne"],
+    dependencies=[Depends(require_service)],
 )
 
 

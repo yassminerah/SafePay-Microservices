@@ -1,0 +1,474 @@
+# Valeurs de demonstration locales ; personnaliser les mots de passe dans .env hors Git.
+x-java-environment: &java-environment
+  JAVA_TOOL_OPTIONS: ${SAFEPAY_JAVA_OPTS:--Xms32m -Xmx256m -XX:MaxMetaspaceSize=160m -XX:ActiveProcessorCount=2 -XX:+UseSerialGC}
+  EUREKA_CLIENT_REGISTRYFETCHINTERVALSECONDS: "5"
+  EUREKA_INSTANCE_LEASERENEWALINTERVALINSECONDS: "5"
+  EUREKA_CLIENT_HEALTHCHECK_ENABLED: "true"
+  SPRING_CLOUD_LOADBALANCER_CACHE_TTL: 5s
+  SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE: "5"
+  MANAGEMENT_ENDPOINT_HEALTH_SHOWDETAILS: never
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info
+  LOGGING_LEVEL_ROOT: INFO
+  LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_WEB: WARN
+  LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_CLOUD_GATEWAY: WARN
+  LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_CLOUD_GATEWAY_SERVER_MVC: WARN
+  SPRING_JPA_SHOWSQL: "false"
+
+services:
+  # ==================== INFRASTRUCTURE ====================
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: safepay-rabbitmq
+    restart: unless-stopped
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-wallet}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-wallet-dev}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - safepay-net
+
+  mysqldb:
+    image: mysql:8.4
+    container_name: safepay-mysql
+    restart: unless-stopped
+    ports:
+      - "3307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-db_card}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - safepay-net
+
+  user-mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${USER_DB_ROOT_PASSWORD:-safepay-user-root-demo}
+      MYSQL_DATABASE: db_user
+      MYSQL_USER: ${USER_DB_USER:-safepay_user}
+      MYSQL_PASSWORD: ${USER_DB_PASSWORD:-safepay-user-demo}
+    command: ["--innodb-buffer-pool-size=64M", "--max-connections=30", "--performance-schema=OFF"]
+    volumes:
+      - user_mysql_data:/var/lib/mysql
+      - ./Backend/infrastructure/user-mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=tcp -h 127.0.0.1 -u $$MYSQL_USER -D db_user -e 'SELECT 1 FROM users LIMIT 1' >/dev/null"]
+      interval: 5s
+      timeout: 4s
+      retries: 36
+      start_period: 40s
+    networks:
+      - safepay-net
+
+  postgresdb:
+    image: postgres:16-alpine
+    container_name: safepay-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
+      POSTGRES_DB: ${POSTGRES_DB:-fraud_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - safepay-net
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.3.1
+    container_name: safepay-keycloak
+    restart: unless-stopped
+    command: start-dev --http-port=8099 --import-realm
+    ports:
+      - "8099:8099"
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_HOSTNAME_STRICT: "false"
+      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:-http://localhost:8099}
+      JAVA_OPTS_KC_HEAP: -Xms64m -Xmx320m
+      JAVA_OPTS_APPEND: -XX:ActiveProcessorCount=2
+    volumes:
+      - ./Backend/microservices/user-service/keycloak/SafePay-realm.json:/opt/keycloak/data/import/SafePay-realm.json:ro
+      - keycloak_data:/opt/keycloak/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bash -ec 'exec 3<>/dev/tcp/localhost/8099;
+          printf "GET /realms/SafePay/.well-known/openid-configuration HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3;
+          grep -q "200 OK" <&3'
+      interval: 5s
+      timeout: 4s
+      retries: 36
+      start_period: 45s
+    networks:
+      - safepay-net
+
+  # ==================== DISCOVERY & CONFIG ====================
+  eureka-server:
+    build: ./Backend/discovery
+    image: ${DOCKER_USER:-yassminerah}/safepay-eureka:${IMAGE_TAG:-1.0}
+    container_name: safepay-eureka
+    restart: unless-stopped
+    ports:
+      - "8761:8761"
+    environment:
+      <<: *java-environment
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8761/actuator/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 36
+      start_period: 45s
+    networks:
+      - safepay-net
+
+  config-server:
+    build: ./Backend/config-server
+    image: ${DOCKER_USER:-yassminerah}/safepay-config-server:${IMAGE_TAG:-1.0}
+    container_name: safepay-config-server
+    restart: unless-stopped
+    ports:
+      - "8888:8888"
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    environment:
+      <<: *java-environment
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8888/actuator/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 36
+      start_period: 45s
+    networks:
+      - safepay-net
+
+  # ==================== MICROSERVICES ====================
+  user-service:
+    build: ./Backend/microservices/user-service
+    image: ${DOCKER_USER:-yassminerah}/safepay-user-service:${IMAGE_TAG:-1.0}
+    container_name: safepay-user-service
+    restart: unless-stopped
+    ports:
+      - "8086:8086"
+    depends_on:
+      user-mysql:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      <<: *java-environment
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_CONFIG_IMPORT: configserver:http://config-server:8888
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-wallet}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-wallet-dev}
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: ${KEYCLOAK_PUBLIC_URL:-http://localhost:8099}/realms/SafePay
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8099/realms/SafePay/protocol/openid-connect/certs
+      WALLET_SERVICE_URL: http://wallet-service:8088
+      CARD_SERVICE_URL: http://card:8084
+      PAYMENT_SERVICE_URL: http://payment-service:8087
+      USER_DB_URL: jdbc:mysql://user-mysql:3306/db_user
+      USER_DB_USER: ${USER_DB_USER:-safepay_user}
+      USER_DB_PASSWORD: ${USER_DB_PASSWORD:-safepay-user-demo}
+      SAFEPAY_SEED_ENABLED: ${SAFEPAY_SEED_ENABLED:-true}
+      SPRING_H2_CONSOLE_ENABLED: "false"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8086/actuator/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 36
+      start_period: 45s
+    networks:
+      - safepay-net
+
+  wallet-service:
+    build: ./Backend/microservices/wallet
+    image: ${DOCKER_USER:-yassminerah}/safepay-wallet-service:${IMAGE_TAG:-1.0}
+    container_name: safepay-wallet-service
+    restart: unless-stopped
+    ports:
+      - "8088:8088"
+    depends_on:
+      user-service:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      <<: *java-environment
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_CONFIG_IMPORT: configserver:http://config-server:8888
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-wallet}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-wallet-dev}
+      SERVICE_TOKEN_URL: http://keycloak:8099/realms/SafePay/protocol/openid-connect/token
+      PAYMENT_SERVICE_URL: http://payment-service:8087
+      CARD_SERVICE_URL: http://card:8084
+      SERVICE_CLIENT_ID: wallet-service
+      SAFEPAY_FX_USD_TND: ${SAFEPAY_FX_USD_TND:-3.10}
+      SAFEPAY_FX_EUR_TND: ${SAFEPAY_FX_EUR_TND:-3.40}
+      SERVICE_CLIENT_SECRET: ${WALLET_SERVICE_CLIENT_SECRET:-wallet-service-secret}
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: ${KEYCLOAK_PUBLIC_URL:-http://localhost:8099}/realms/SafePay
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8099/realms/SafePay/protocol/openid-connect/certs
+      SPRING_H2_CONSOLE_ENABLED: "false"
+    volumes:
+      - wallet_data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8088/actuator/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 36
+      start_period: 45s
+    networks:
+      - safepay-net
+
+  payment-service:
+    build: ./Backend/microservices/payment-service
+    image: ${DOCKER_USER:-yassminerah}/safepay-payment-service:${IMAGE_TAG:-1.0}
+    container_name: safepay-payment-service
+    restart: unless-stopped
+    ports:
+      - "8087:8087"
+    depends_on:
+      user-service:
+        condition: service_healthy
+      wallet-service:
+        condition: service_healthy
+      card:
+        condition: service_healthy
+      fraud-service:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      <<: *java-environment
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_CONFIG_IMPORT: configserver:http://config-server:8888
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-wallet}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-wallet-dev}
+      SERVICE_TOKEN_URL: http://keycloak:8099/realms/SafePay/protocol/openid-connect/token
+      SERVICE_CLIENT_ID: payment-service
+      SPRING_DATASOURCE_URL: jdbc:h2:file:/app/data/db_payment;AUTO_SERVER=FALSE
+      SERVICE_CLIENT_SECRET: ${PAYMENT_SERVICE_CLIENT_SECRET:-payment-service-secret}
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: ${KEYCLOAK_PUBLIC_URL:-http://localhost:8099}/realms/SafePay
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8099/realms/SafePay/protocol/openid-connect/certs
+      SPRING_H2_CONSOLE_ENABLED: "false"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8087/actuator/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 36
+      start_period: 45s
+    networks:
+      - safepay-net
+
+    volumes:
+      - payment_data:/app/data
+
+  card:
+    build: ./Backend/microservices/card
+    image: ${DOCKER_USER:-yassminerah}/safepay-card-service:${IMAGE_TAG:-1.0}
+    container_name: safepay-card-service
+    restart: unless-stopped
+    ports:
+      - "8084:8084"
+    depends_on:
+      mysqldb:
+        condition: service_healthy
+      wallet-service:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      <<: *java-environment
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_CONFIG_IMPORT: configserver:http://config-server:8888
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_SERVER_URL: http://eureka-server:8761/eureka/
+      SERVICE_TOKEN_URL: http://keycloak:8099/realms/SafePay/protocol/openid-connect/token
+      SERVICE_CLIENT_ID: card-service
+      SERVICE_CLIENT_SECRET: ${CARD_SERVICE_CLIENT_SECRET:-card-service-secret}
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: ${KEYCLOAK_PUBLIC_URL:-http://localhost:8099}/realms/SafePay
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8099/realms/SafePay/protocol/openid-connect/certs
+      DB_CARD_URL: jdbc:mysql://mysqldb:3306/db_card?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true
+      DB_CARD_USER: root
+      DB_CARD_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: ${RABBITMQ_USER:-wallet}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-wallet-dev}
+      RABBITMQ_LISTENER_AUTO_START: "true"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8084/actuator/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 36
+      start_period: 45s
+    networks:
+      - safepay-net
+
+  fraud-service:
+    build: ./Backend/microservices/fraud-service
+    image: ${DOCKER_USER:-yassminerah}/safepay-fraud-service:${IMAGE_TAG:-1.0}
+    container_name: safepay-fraud-service
+    restart: unless-stopped
+    ports:
+      - "8085:8085"
+    depends_on:
+      postgresdb:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://eureka-server:8761/eureka
+      SPRING_DATASOURCE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-admin}@postgresdb:5432/${POSTGRES_DB:-fraud_db}
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: 5672
+      SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER:-wallet}
+      SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-wallet-dev}
+      USER_SERVICE_URL: http://user-service:8086
+      KEYCLOAK_ISSUER: ${KEYCLOAK_PUBLIC_URL:-http://localhost:8099}/realms/SafePay
+      KEYCLOAK_JWKS_URL: http://keycloak:8099/realms/SafePay/protocol/openid-connect/certs
+      SERVICE_TOKEN_URL: http://keycloak:8099/realms/SafePay/protocol/openid-connect/token
+      SERVICE_CLIENT_ID: fraud-service
+      SERVICE_CLIENT_SECRET: ${FRAUD_SERVICE_CLIENT_SECRET:-fraud-service-secret}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8085/actuator/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+      start_period: 20s
+    networks:
+      - safepay-net
+
+  # ==================== GATEWAY & FRONTEND ====================
+  api-gateway:
+    build: ./Backend/gateway
+    image: ${DOCKER_USER:-yassminerah}/safepay-gateway:${IMAGE_TAG:-1.0}
+    container_name: safepay-gateway
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+      wallet-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      card:
+        condition: service_healthy
+      fraud-service:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      <<: *java-environment
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_CONFIG_IMPORT: configserver:http://config-server:8888
+      CONFIG_SERVER_URL: http://config-server:8888
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: ${KEYCLOAK_PUBLIC_URL:-http://localhost:8099}/realms/SafePay
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8099/realms/SafePay/protocol/openid-connect/certs
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8090/actuator/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 36
+      start_period: 45s
+    networks:
+      - safepay-net
+
+  frontend:
+    build: ./Frontend
+    image: ${DOCKER_USER:-yassminerah}/safepay-frontend:${IMAGE_TAG:-1.0}
+    container_name: safepay-frontend
+    restart: unless-stopped
+    ports:
+      - "4200:80"
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    networks:
+      - safepay-net
+
+volumes:
+  rabbitmq_data:
+  mysql_data:
+  postgres_data:
+  keycloak_data:
+  wallet_data:
+  payment_data:
+  user_mysql_data:
+
+networks:
+  safepay-net:
+    driver: bridge

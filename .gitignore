@@ -16,8 +16,12 @@ Backend/microservices/wallet/data/
 **/*.trace.db
 
 # Secrets et fichiers temporaires
+Frontend/node_modules/
+Frontend/dist/
 **/.env
 **/.env.*
+!.env.example
 **/*.log
 Documentation/diagrams/*.exe
 **/.~lock.*
+.local/

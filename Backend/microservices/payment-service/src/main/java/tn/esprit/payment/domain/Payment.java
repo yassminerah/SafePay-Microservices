@@ -12,7 +12,8 @@ import java.util.List;
 import java.util.UUID;
 
 @Entity
-@Table(name = "payments")
+@Table(name = "payments",
+        uniqueConstraints = @UniqueConstraint(columnNames = {"userId", "idempotencyKey"}))
 @Getter
 @Setter
 @NoArgsConstructor
@@ -21,6 +22,9 @@ public class Payment {
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
+
+    @Version
+    private Long version;
 
     @Column(nullable = false)
     private UUID userId;
@@ -41,6 +45,15 @@ public class Payment {
 
     @Column(nullable = false, length = 3)
     private String currency;
+
+    @Embedded
+    private Exchange exchange;
+
+    @Column(length = 2)
+    private String country;
+
+    @Column(length = 100)
+    private String deviceId;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)

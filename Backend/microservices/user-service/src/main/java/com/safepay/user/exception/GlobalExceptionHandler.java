@@ -16,6 +16,14 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 /** Codes d'erreur harmonises avec les contrats du rapport : 400, 401, 404, 409. */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+    @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+    public ResponseEntity<Map<String, Object>> status(org.springframework.web.server.ResponseStatusException ex) {
+        return build(HttpStatus.valueOf(ex.getStatusCode().value()), ex.getReason(), null);
+    }
+    @ExceptionHandler(org.springframework.dao.ConcurrencyFailureException.class)
+    public ResponseEntity<Map<String, Object>> concurrent(Exception ex) {
+        return build(HttpStatus.CONFLICT, "Operation concurrente ; reessayez", null);
+    }
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<Map<String, Object>> notFound(ResourceNotFoundException ex) {

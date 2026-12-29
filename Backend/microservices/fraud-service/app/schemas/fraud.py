@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Optional, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator
@@ -29,12 +29,16 @@ class FraudCheckRequest(BaseModel):
         ...,
         json_schema_extra={"example": "6000.00"},
     )
+    currency: Literal["TND", "EUR", "USD"] = "TND"
+    destinationWalletId: Optional[UUID] = None
     country: Optional[str] = Field(
         default=None,
         description="Pays de l'operation (code ISO sur 2 lettres), optionnel",
         pattern=r"^[A-Za-z]{2}$",
         json_schema_extra={"example": "TN"},
     )
+    deviceId: Optional[str] = Field(default=None, min_length=8, max_length=100,
+                                    description="Identifiant stable de l'appareil du client")
 
     @field_validator("amount")
     @classmethod
@@ -42,6 +46,11 @@ class FraudCheckRequest(BaseModel):
         if v < Decimal("0.01"):
             raise ValueError("le montant doit etre positif")
         return v
+
+    @field_validator("country")
+    @classmethod
+    def normalize_country(cls, v: Optional[str]) -> Optional[str]:
+        return v.upper() if v is not None else None
 
 
 class FraudCheckResponse(BaseModel):
@@ -98,3 +107,19 @@ class FraudAlertResponse(BaseModel):
             reviewedAt=a.reviewed_at,
             createdAt=a.created_at,
         )
+
+
+class ClientAlertResponse(BaseModel):
+    id: UUID
+    paymentId: UUID
+    status: AlertStatus
+    decision: Optional[ReviewDecision] = None
+    createdAt: datetime
+
+
+class FraudDecisionHistoryResponse(BaseModel):
+    id: UUID
+    decision: ReviewDecision
+    reason: Optional[str] = None
+    reviewedBy: UUID
+    createdAt: datetime

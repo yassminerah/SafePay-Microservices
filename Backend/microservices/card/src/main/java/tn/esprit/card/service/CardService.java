@@ -10,6 +10,12 @@ import java.util.List;
 import java.util.UUID;
 
 public interface CardService {
+    void terminate(UUID id);
+    void prepareUserClosure(UUID userId);
+    void releaseUserClosure(UUID userId);
+    boolean hasWalletObligations(UUID walletId);
+    void prepareWalletClosure(UUID walletId);
+    List<CardResponse> getCardsByUser(UUID userId);
 
     // Créer une carte virtuelle
     CardResponse createCard(CardRequest request);
